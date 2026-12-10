@@ -2,7 +2,7 @@
 
 **An open-source foundation for connecting engineering and scientific applications to AI assistants through the Model Context Protocol (MCP).**
 
-> **Project status:** early prototype (`0.1.0`). This repository is the beginning of the framework, not a finished platform. It currently contains a TypeScript MCP demonstration server with one tool, one resource, one prompt, basic tests, and continuous integration. A v0.1 TypeScript connector contract foundation and local in-memory registry are present; a complete connector SDK, Python support, workflow engine, hosted service, policy enforcement, and engineering application integrations are not implemented.
+> **Project status:** early prototype (`0.1.0`). This repository is the beginning of the framework, not a finished platform. It contains a TypeScript MCP demonstration server with one tool, one resource, and one prompt. Its internal connector foundation includes an in-memory registry, portable JSON Schema Draft 2020-12 validation, and an in-process execution engine. The engine is not exposed through MCP and is not a security boundary. Authorization, human approval, Python support, workflow orchestration, hosted services, and engineering application integrations are not implemented.
 
 ## Why this project exists
 
@@ -60,7 +60,7 @@ See [Getting Started](docs/getting-started.md) for a step-by-step local setup an
 
 ```text
 src/
-  core/       Framework-neutral metadata, connector contracts, and registry
+  core/       Framework-neutral metadata, portable schema adapters, and registry
   tools/      MCP tool registration
   resources/  MCP resource registration
   prompts/    MCP prompt registration
@@ -75,7 +75,7 @@ docs/         Architecture notes and decisions
 1. Establish the TypeScript MCP foundation and tests.
 2. Complete the connector contract foundation and build a small, documented TypeScript SDK around it.
 3. Add Python connector support without forcing Python into the core runtime.
-4. Add permissions, execution boundaries, audit events, and provenance.
+4. Add an authorization/approval gateway, policy enforcement, audit events, and provenance.
 5. Standardize engineering metadata and large-artifact references.
 6. Add cross-application workflow orchestration and optional compute backends.
 7. Build connector discovery and a developer studio only after the runtime contracts are stable.

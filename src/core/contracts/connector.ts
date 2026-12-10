@@ -1,5 +1,4 @@
 import type { OperationDescriptor } from "./capability.js";
-import type { ConnectorResult } from "./result.js";
 
 export interface ConnectorIdentity {
   readonly id: string;
@@ -21,7 +20,11 @@ export type ConnectorStatus =
 export interface Connector {
   readonly identity: ConnectorIdentity;
   readonly operations: readonly OperationDescriptor[];
-  initialize(): Promise<ConnectorResult<void>>;
   getStatus(): ConnectorStatus;
-  dispose(): Promise<void>;
+}
+
+export interface ConnectorView {
+  readonly identity: ConnectorIdentity;
+  readonly operations: readonly OperationDescriptor[];
+  getStatus(): ConnectorStatus;
 }

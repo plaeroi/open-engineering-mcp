@@ -1,10 +1,28 @@
-import type { Connector, ConnectorIdentity, ConnectorStatus } from "../contracts/connector.js";
-import type { HumanApprovalRequirement, OperationDescriptor } from "../contracts/capability.js";
+import type {
+  Connector,
+  ConnectorIdentity,
+  ConnectorStatus,
+  ConnectorView,
+} from "../contracts/connector.js";
+import type {
+  HumanApprovalRequirement,
+  OperationDescriptor,
+  PermissionPolicyReference,
+} from "../contracts/capability.js";
+import { connectorFailure, connectorSuccess, type ConnectorResult } from "../contracts/result.js";
+import {
+  parsePortableSchema,
+  PortableSchemaError,
+  type SchemaDirection,
+} from "../contracts/schema.js";
 
 const STABLE_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 
 export type ConnectorRegistryErrorCode =
-  "INVALID_CONNECTOR_METADATA" | "DUPLICATE_CONNECTOR_ID" | "CONNECTOR_NOT_FOUND";
+  | "INVALID_CONNECTOR_METADATA"
+  | "DUPLICATE_CONNECTOR_ID"
+  | "CONNECTOR_NOT_FOUND"
+  | "CONNECTOR_UNAVAILABLE";
 
 export class ConnectorRegistryError extends Error {
   constructor(
@@ -16,14 +34,91 @@ export class ConnectorRegistryError extends Error {
   }
 }
 
+/** @internal Lifecycle callbacks belong to the composition root and registry. */
+export interface ConnectorLifecycleAdapter {
+  initialize(): Promise<ConnectorResult<void>>;
+  dispose(): Promise<void>;
+}
+
+const connectorLifecycles = new WeakMap<Connector, ConnectorLifecycleAdapter>();
+
+export function createManagedConnector(
+  definition: Connector,
+  lifecycle: ConnectorLifecycleAdapter,
+): Connector {
+  try {
+    if ("initialize" in definition || "dispose" in definition) {
+      throw new ConnectorRegistryError(
+        "INVALID_CONNECTOR_METADATA",
+        "Operational connector definitions cannot contain lifecycle methods.",
+      );
+    }
+    const identity = definition.identity;
+    const operations = definition.operations;
+    const getStatus = definition.getStatus;
+    const initialize = lifecycle.initialize;
+    const dispose = lifecycle.dispose;
+    if (
+      typeof getStatus !== "function" ||
+      typeof initialize !== "function" ||
+      typeof dispose !== "function"
+    ) {
+      throw new ConnectorRegistryError(
+        "INVALID_CONNECTOR_METADATA",
+        "Connector lifecycle callbacks must be functions.",
+      );
+    }
+    const connector: Connector = Object.freeze({
+      identity,
+      operations,
+      getStatus: () => getStatus.call(definition),
+    });
+    connectorLifecycles.set(
+      connector,
+      Object.freeze({
+        initialize: () => initialize.call(lifecycle),
+        dispose: () => dispose.call(lifecycle),
+      }),
+    );
+    return connector;
+  } catch (error) {
+    if (error instanceof ConnectorRegistryError) throw error;
+    throw new ConnectorRegistryError(
+      "INVALID_CONNECTOR_METADATA",
+      "Connector definition or lifecycle adapter could not be inspected.",
+    );
+  }
+}
+
 export interface RegisteredConnector {
   readonly identity: ConnectorIdentity;
   readonly status: ConnectorStatus;
 }
 
+export interface ConnectorExecutionLease {
+  readonly connector: ConnectorView;
+  release(): void;
+}
+
 interface ConnectorEntry {
   readonly connector: Connector;
   readonly identity: ConnectorIdentity;
+  readonly view: ConnectorView;
+  activeExecutions: number;
+  closing: boolean;
+  disposalAttempted: boolean;
+  initialization: InitializationState;
+  drain: { readonly promise: Promise<void>; readonly resolve: () => void } | null;
+}
+
+type InitializationState =
+  | { readonly kind: "not_started" }
+  | { readonly kind: "in_progress"; readonly promise: Promise<ConnectorResult<void>> }
+  | { readonly kind: "complete"; readonly result: ConnectorResult<void> };
+
+interface ConnectorMetadataSnapshot {
+  readonly identity: ConnectorIdentity;
+  readonly operations: readonly OperationDescriptor[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -61,23 +156,31 @@ function validateStableId(value: unknown, field: string): string {
   return id;
 }
 
-function validatePolicy(value: unknown, field: string): void {
+function snapshotPolicy(value: unknown, field: string): PermissionPolicyReference {
   const policy = requireRecord(value, field);
-  requireNonEmptyString(policy.id, `${field}.id`);
-  requireNonEmptyString(policy.description, `${field}.description`);
+  return Object.freeze({
+    id: requireNonEmptyString(policy.id, `${field}.id`),
+    description: requireNonEmptyString(policy.description, `${field}.description`),
+  });
 }
 
-function validateApproval(value: unknown, field: string): value is HumanApprovalRequirement {
+function snapshotApproval(value: unknown, field: string): HumanApprovalRequirement {
   const approval = requireRecord(value, field);
   if (approval.required === true) {
-    requireNonEmptyString(approval.reason, `${field}.reason`);
-    return true;
+    return Object.freeze({
+      required: true,
+      reason: requireNonEmptyString(approval.reason, `${field}.reason`),
+    });
   }
   if (approval.required === false) {
-    if (approval.reason !== undefined) {
-      requireNonEmptyString(approval.reason, `${field}.reason`);
-    }
-    return false;
+    const reason =
+      approval.reason === undefined
+        ? undefined
+        : requireNonEmptyString(approval.reason, `${field}.reason`);
+    return Object.freeze({
+      required: false,
+      ...(reason === undefined ? {} : { reason }),
+    });
   }
   throw new ConnectorRegistryError(
     "INVALID_CONNECTOR_METADATA",
@@ -85,22 +188,33 @@ function validateApproval(value: unknown, field: string): value is HumanApproval
   );
 }
 
-function validateOperation(value: unknown, index: number): string {
+function snapshotSchema(value: unknown, field: string, direction: SchemaDirection) {
+  try {
+    const schema = parsePortableSchema(value);
+    if (schema.direction !== direction) {
+      throw new PortableSchemaError(
+        "INVALID_SCHEMA",
+        `The schema direction for "${field}" is invalid.`,
+      );
+    }
+    return schema;
+  } catch {
+    throw new ConnectorRegistryError(
+      "INVALID_CONNECTOR_METADATA",
+      `Connector metadata field "${field}" must be a valid portable schema.`,
+    );
+  }
+}
+
+function snapshotOperation(value: unknown, index: number): OperationDescriptor {
   const field = `operations[${index}]`;
   const operation = requireRecord(value, field);
   const id = validateStableId(operation.id, `${field}.id`);
-  requireNonEmptyString(operation.name, `${field}.name`);
-  requireNonEmptyString(operation.description, `${field}.description`);
+  const name = requireNonEmptyString(operation.name, `${field}.name`);
+  const description = requireNonEmptyString(operation.description, `${field}.description`);
 
-  for (const schemaField of ["inputSchema", "outputSchema"]) {
-    const schema = requireRecord(operation[schemaField], `${field}.${schemaField}`);
-    if (typeof schema.safeParse !== "function") {
-      throw new ConnectorRegistryError(
-        "INVALID_CONNECTOR_METADATA",
-        `Connector metadata field "${field}.${schemaField}.safeParse" must be a function.`,
-      );
-    }
-  }
+  const inputSchema = snapshotSchema(operation.inputSchema, `${field}.inputSchema`, "input");
+  const outputSchema = snapshotSchema(operation.outputSchema, `${field}.outputSchema`, "output");
 
   if (operation.timeoutMs !== undefined) {
     if (
@@ -115,8 +229,23 @@ function validateOperation(value: unknown, index: number): string {
     }
   }
 
-  const requiresApproval = validateApproval(operation.approval, `${field}.approval`);
+  const approval = snapshotApproval(operation.approval, `${field}.approval`);
   const classification = requireRecord(operation.classification, `${field}.classification`);
+  const timeoutMs = operation.timeoutMs;
+  const common = {
+    id,
+    name,
+    description,
+    inputSchema,
+    outputSchema,
+    approval,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  };
+  const optionalPolicy =
+    operation.permissionPolicy === undefined
+      ? undefined
+      : snapshotPolicy(operation.permissionPolicy, `${field}.permissionPolicy`);
+
   switch (classification.kind) {
     case "READ":
       if (classification.stateMutation !== "none") {
@@ -125,7 +254,11 @@ function validateOperation(value: unknown, index: number): string {
           `Connector metadata field "${field}.classification.stateMutation" is invalid for READ.`,
         );
       }
-      break;
+      return Object.freeze({
+        ...common,
+        classification: Object.freeze({ kind: "READ", stateMutation: "none" }),
+        ...(optionalPolicy ? { permissionPolicy: optionalPolicy } : {}),
+      });
     case "COMPUTE":
       if (
         classification.stateMutation !== "none" ||
@@ -136,7 +269,15 @@ function validateOperation(value: unknown, index: number): string {
           `Connector metadata field "${field}.classification" is invalid for COMPUTE.`,
         );
       }
-      break;
+      return Object.freeze({
+        ...common,
+        classification: Object.freeze({
+          kind: "COMPUTE",
+          stateMutation: "none",
+          mayBeResourceIntensive: true,
+        }),
+        ...(optionalPolicy ? { permissionPolicy: optionalPolicy } : {}),
+      });
     case "MODIFY":
       if (
         classification.stateMutation !== "may_change" ||
@@ -147,8 +288,21 @@ function validateOperation(value: unknown, index: number): string {
           `Connector metadata field "${field}.classification" is invalid for MODIFY.`,
         );
       }
-      validatePolicy(operation.permissionPolicy, `${field}.permissionPolicy`);
-      break;
+      if (!optionalPolicy) {
+        throw new ConnectorRegistryError(
+          "INVALID_CONNECTOR_METADATA",
+          `Connector metadata field "${field}.permissionPolicy" is required for MODIFY.`,
+        );
+      }
+      return Object.freeze({
+        ...common,
+        classification: Object.freeze({
+          kind: "MODIFY",
+          stateMutation: "may_change",
+          permissionPolicyRequired: true,
+        }),
+        permissionPolicy: optionalPolicy,
+      });
     case "EXPORT_EXTERNAL":
       if (
         classification.externalEffects !== "may_export_or_trigger" ||
@@ -159,40 +313,58 @@ function validateOperation(value: unknown, index: number): string {
           `Connector metadata field "${field}.classification" is invalid for EXPORT_EXTERNAL.`,
         );
       }
-      validatePolicy(operation.permissionPolicy, `${field}.permissionPolicy`);
-      if (!requiresApproval) {
+      if (!optionalPolicy) {
+        throw new ConnectorRegistryError(
+          "INVALID_CONNECTOR_METADATA",
+          `Connector metadata field "${field}.permissionPolicy" is required for EXPORT_EXTERNAL.`,
+        );
+      }
+      if (!approval.required) {
         throw new ConnectorRegistryError(
           "INVALID_CONNECTOR_METADATA",
           `Connector metadata field "${field}.approval" must require approval for EXPORT_EXTERNAL.`,
         );
       }
-      break;
+      return Object.freeze({
+        ...common,
+        approval,
+        classification: Object.freeze({
+          kind: "EXPORT_EXTERNAL",
+          externalEffects: "may_export_or_trigger",
+          permissionPolicyRequired: true,
+        }),
+        permissionPolicy: optionalPolicy,
+      });
     default:
       throw new ConnectorRegistryError(
         "INVALID_CONNECTOR_METADATA",
         `Connector metadata field "${field}.classification.kind" is unsupported.`,
       );
   }
-
-  return id;
 }
 
-function validateConnector(value: unknown): asserts value is Connector {
+function snapshotConnector(value: unknown): ConnectorMetadataSnapshot {
   const connector = requireRecord(value, "connector");
   const identity = requireRecord(connector.identity, "identity");
-  validateStableId(identity.id, "identity.id");
-  for (const field of [
-    "name",
-    "description",
-    "version",
-    "applicationName",
-    "implementationVersion",
-  ]) {
-    requireNonEmptyString(identity[field], `identity.${field}`);
-  }
-  if (identity.applicationVersion !== undefined) {
-    requireNonEmptyString(identity.applicationVersion, "identity.applicationVersion");
-  }
+  const identitySnapshot = Object.freeze({
+    id: validateStableId(identity.id, "identity.id"),
+    name: requireNonEmptyString(identity.name, "identity.name"),
+    description: requireNonEmptyString(identity.description, "identity.description"),
+    version: requireNonEmptyString(identity.version, "identity.version"),
+    applicationName: requireNonEmptyString(identity.applicationName, "identity.applicationName"),
+    ...(identity.applicationVersion === undefined
+      ? {}
+      : {
+          applicationVersion: requireNonEmptyString(
+            identity.applicationVersion,
+            "identity.applicationVersion",
+          ),
+        }),
+    implementationVersion: requireNonEmptyString(
+      identity.implementationVersion,
+      "identity.implementationVersion",
+    ),
+  });
 
   if (!Array.isArray(connector.operations)) {
     throw new ConnectorRegistryError(
@@ -201,8 +373,9 @@ function validateConnector(value: unknown): asserts value is Connector {
     );
   }
   const operationIds = new Set<string>();
-  connector.operations.forEach((operation: unknown, index: number) => {
-    const operationId = validateOperation(operation, index);
+  const operations = Array.from(connector.operations, (operation: unknown, index: number) => {
+    const snapshot = snapshotOperation(operation, index);
+    const operationId = snapshot.id;
     if (operationIds.has(operationId)) {
       throw new ConnectorRegistryError(
         "INVALID_CONNECTOR_METADATA",
@@ -210,16 +383,60 @@ function validateConnector(value: unknown): asserts value is Connector {
       );
     }
     operationIds.add(operationId);
+    return snapshot;
   });
 
-  for (const method of ["initialize", "getStatus", "dispose"]) {
-    if (typeof connector[method] !== "function") {
-      throw new ConnectorRegistryError(
-        "INVALID_CONNECTOR_METADATA",
-        `Connector lifecycle method "${method}" must be a function.`,
-      );
-    }
+  if (typeof connector.getStatus !== "function") {
+    throw new ConnectorRegistryError(
+      "INVALID_CONNECTOR_METADATA",
+      'Connector metadata field "getStatus" must be a function.',
+    );
   }
+
+  return Object.freeze({
+    identity: identitySnapshot,
+    operations: Object.freeze(operations),
+  });
+}
+
+function initializationFailure(): ConnectorResult<void> {
+  return connectorFailure({
+    kind: "connector_unavailable",
+    code: "CONNECTOR_UNAVAILABLE",
+    description: "Connector initialization failed or its ready state could not be confirmed.",
+  });
+}
+
+function normalizeInitializationResult(
+  connector: Connector,
+  value: unknown,
+): ConnectorResult<void> {
+  try {
+    if (!isRecord(value)) return initializationFailure();
+    const ok = Object.getOwnPropertyDescriptor(value, "ok");
+    if (!ok || !("value" in ok)) return initializationFailure();
+    if (ok.value !== true) return initializationFailure();
+    const resultValue = Object.getOwnPropertyDescriptor(value, "value");
+    if (!resultValue || !("value" in resultValue) || resultValue.value !== undefined) {
+      return initializationFailure();
+    }
+    return readStatus(connector).state === "ready"
+      ? connectorSuccess(undefined)
+      : initializationFailure();
+  } catch {
+    return initializationFailure();
+  }
+}
+
+function statusForEntry(entry: ConnectorEntry): ConnectorStatus {
+  if (entry.closing) return Object.freeze({ state: "unavailable" });
+  if (entry.initialization.kind === "in_progress") {
+    return Object.freeze({ state: "initializing" });
+  }
+  if (entry.initialization.kind === "complete" && !entry.initialization.result.ok) {
+    return Object.freeze({ state: "unavailable" });
+  }
+  return readStatus(entry.connector);
 }
 
 function compareIds(left: string, right: string): number {
@@ -231,10 +448,25 @@ function compareIds(left: string, right: string): number {
 export class ConnectorRegistry {
   private readonly connectors = new Map<string, ConnectorEntry>();
   private readonly unregistering = new Map<string, Promise<boolean>>();
+  private readonly entriesByConnector = new WeakMap<Connector, ConnectorEntry>();
 
   registerConnector(connector: Connector): void {
-    validateConnector(connector);
-    const identity = { ...connector.identity };
+    if (!connectorLifecycles.has(connector)) {
+      throw new ConnectorRegistryError(
+        "INVALID_CONNECTOR_METADATA",
+        "Connector lifecycle must be created through the managed connector factory.",
+      );
+    }
+    let snapshot: ConnectorMetadataSnapshot;
+    try {
+      snapshot = snapshotConnector(connector);
+    } catch {
+      throw new ConnectorRegistryError(
+        "INVALID_CONNECTOR_METADATA",
+        "Connector metadata is invalid or could not be inspected.",
+      );
+    }
+    const identity = snapshot.identity;
     const id = identity.id;
     if (this.connectors.has(id) || this.unregistering.has(id)) {
       throw new ConnectorRegistryError(
@@ -242,19 +474,36 @@ export class ConnectorRegistry {
         `A connector with ID "${id}" is already registered or unregistering.`,
       );
     }
-    this.connectors.set(id, { connector, identity });
+    let entry!: ConnectorEntry;
+    const view = createConnectorView(identity, snapshot.operations, () =>
+      entry ? statusForEntry(entry) : Object.freeze({ state: "unavailable" }),
+    );
+    entry = {
+      connector,
+      identity,
+      view,
+      activeExecutions: 0,
+      closing: false,
+      disposalAttempted: false,
+      initialization: { kind: "not_started" },
+      drain: null,
+    };
+    this.connectors.set(id, entry);
+    this.entriesByConnector.set(connector, entry);
   }
 
   discoverConnectors(): readonly RegisteredConnector[] {
-    return Array.from(this.connectors.entries())
-      .sort(([leftId], [rightId]) => compareIds(leftId, rightId))
-      .map(([, entry]) => ({
-        identity: { ...entry.identity },
-        status: entry.connector.getStatus(),
-      }));
+    return Object.freeze(
+      Array.from(this.connectors.entries())
+        .sort(([leftId], [rightId]) => compareIds(leftId, rightId))
+        .map(([, entry]) => ({
+          identity: entry.identity,
+          status: statusForEntry(entry),
+        })),
+    );
   }
 
-  getConnector(id: string): Connector {
+  getConnector(id: string): ConnectorView {
     const entry = this.connectors.get(id);
     if (!entry) {
       throw new ConnectorRegistryError(
@@ -262,11 +511,135 @@ export class ConnectorRegistry {
         "No connector is registered with the requested ID.",
       );
     }
-    return entry.connector;
+    return entry.view;
+  }
+
+  initializeConnector(id: string): Promise<ConnectorResult<void>> {
+    const entry = this.connectors.get(id);
+    if (!entry) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_NOT_FOUND",
+        "No connector is registered with the requested ID.",
+      );
+    }
+    if (entry.closing || entry.disposalAttempted) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_UNAVAILABLE",
+        "The connector is shutting down and cannot be initialized.",
+      );
+    }
+    if (entry.initialization.kind === "in_progress") {
+      return entry.initialization.promise;
+    }
+    if (entry.initialization.kind === "complete") {
+      return Promise.resolve(entry.initialization.result);
+    }
+
+    let status: ConnectorStatus;
+    try {
+      status = readStatus(entry.connector);
+    } catch {
+      const result = initializationFailure();
+      entry.initialization = { kind: "complete", result };
+      return Promise.resolve(result);
+    }
+    if (status.state === "ready") {
+      const result = connectorSuccess(undefined);
+      entry.initialization = { kind: "complete", result };
+      return Promise.resolve(result);
+    }
+    if (status.state !== "uninitialized") {
+      const result = initializationFailure();
+      entry.initialization = { kind: "complete", result };
+      return Promise.resolve(result);
+    }
+
+    const lifecycle = connectorLifecycles.get(entry.connector);
+    if (!lifecycle) {
+      const result = initializationFailure();
+      entry.initialization = { kind: "complete", result };
+      return Promise.resolve(result);
+    }
+    const promise = Promise.resolve()
+      .then(async () => {
+        let result: unknown;
+        try {
+          result = await lifecycle.initialize();
+        } catch {
+          result = undefined;
+        }
+        const normalized = normalizeInitializationResult(entry.connector, result);
+        entry.initialization = { kind: "complete", result: normalized };
+        return normalized;
+      })
+      .catch(() => {
+        const result = initializationFailure();
+        entry.initialization = { kind: "complete", result };
+        return result;
+      });
+    entry.initialization = { kind: "in_progress", promise };
+    return promise;
+  }
+
+  getConnectorViewFor(connector: Connector): ConnectorView {
+    const entry = this.entriesByConnector.get(connector);
+    if (!entry || this.connectors.get(entry.identity.id) !== entry || entry.closing) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_UNAVAILABLE",
+        "The connector instance is not currently registered for execution.",
+      );
+    }
+    return entry.view;
   }
 
   getConnectorStatus(id: string): ConnectorStatus {
-    return this.getConnector(id).getStatus();
+    const entry = this.connectors.get(id);
+    if (!entry) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_NOT_FOUND",
+        "No connector is registered with the requested ID.",
+      );
+    }
+    return statusForEntry(entry);
+  }
+
+  acquireExecutionLease(id: string): ConnectorExecutionLease {
+    const entry = this.connectors.get(id);
+    if (!entry) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_NOT_FOUND",
+        "No connector is registered with the requested ID.",
+      );
+    }
+    if (entry.closing) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_UNAVAILABLE",
+        "The connector is shutting down and cannot accept executions.",
+      );
+    }
+
+    if (this.getConnectorStatus(id).state !== "ready") {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_UNAVAILABLE",
+        "The connector is not ready or its status could not be confirmed.",
+      );
+    }
+
+    entry.activeExecutions += 1;
+    let released = false;
+    return {
+      connector: entry.view,
+      release() {
+        if (released) return;
+        released = true;
+        entry.activeExecutions -= 1;
+        if (entry.activeExecutions === 0 && entry.drain) {
+          const drain = entry.drain;
+          entry.drain = null;
+          drain.resolve();
+        }
+      },
+    };
   }
 
   async unregisterConnector(id: string): Promise<boolean> {
@@ -275,21 +648,103 @@ export class ConnectorRegistry {
 
     const entry = this.connectors.get(id);
     if (!entry) return false;
+    if (entry.disposalAttempted) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_UNAVAILABLE",
+        "Connector disposal was already attempted; the connector remains unavailable.",
+      );
+    }
+    entry.closing = true;
 
     const removal = Promise.resolve()
-      .then(() => entry.connector.dispose())
+      .then(async () => {
+        if (entry.initialization.kind === "in_progress") {
+          await entry.initialization.promise;
+        }
+        if (entry.activeExecutions > 0) {
+          entry.drain = createExecutionDrain();
+          await entry.drain.promise;
+        }
+        const lifecycle = connectorLifecycles.get(entry.connector);
+        if (!lifecycle) {
+          throw new ConnectorRegistryError(
+            "CONNECTOR_UNAVAILABLE",
+            "Connector lifecycle is unavailable for disposal.",
+          );
+        }
+        entry.disposalAttempted = true;
+        await lifecycle.dispose();
+      })
       .then(() => {
         if (this.connectors.get(id) !== entry) return false;
-        return this.connectors.delete(id);
+        const deleted = this.connectors.delete(id);
+        if (deleted) {
+          this.entriesByConnector.delete(entry.connector);
+          connectorLifecycles.delete(entry.connector);
+        }
+        return deleted;
       });
     this.unregistering.set(id, removal);
 
     try {
       return await removal;
+    } catch {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_UNAVAILABLE",
+        "Connector disposal failed; the connector remains registered but unavailable.",
+      );
     } finally {
       if (this.unregistering.get(id) === removal) {
         this.unregistering.delete(id);
       }
     }
   }
+}
+
+function createConnectorView(
+  identity: ConnectorIdentity,
+  operations: readonly OperationDescriptor[],
+  getStatus: () => ConnectorStatus,
+): ConnectorView {
+  return Object.freeze({
+    identity,
+    operations,
+    getStatus,
+  });
+}
+
+function readStatus(connector: Connector): ConnectorStatus {
+  try {
+    const status: unknown = connector.getStatus();
+    if (typeof status !== "object" || status === null || !("state" in status)) {
+      throw new ConnectorRegistryError("CONNECTOR_UNAVAILABLE", "Invalid connector status.");
+    }
+    switch (status.state) {
+      case "uninitialized":
+        return Object.freeze({ state: "uninitialized" });
+      case "initializing":
+        return Object.freeze({ state: "initializing" });
+      case "ready":
+        return Object.freeze({ state: "ready" });
+      case "unavailable":
+        return Object.freeze({ state: "unavailable" });
+      case "disposed":
+        return Object.freeze({ state: "disposed" });
+      default:
+        throw new ConnectorRegistryError("CONNECTOR_UNAVAILABLE", "Invalid connector status.");
+    }
+  } catch {
+    throw new ConnectorRegistryError(
+      "CONNECTOR_UNAVAILABLE",
+      "Connector status could not be inspected.",
+    );
+  }
+}
+
+function createExecutionDrain(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
 }
