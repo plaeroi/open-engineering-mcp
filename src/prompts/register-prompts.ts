@@ -9,13 +9,20 @@ export function registerPrompts(server: McpServer): void {
       description:
         "Create a safe, incremental integration plan for connecting an existing application to Open Engineering MCP.",
       argsSchema: z.object({
-        applicationName: z.string().trim().min(1).max(120).describe("Name of the application to connect"),
+        applicationName: z
+          .string()
+          .trim()
+          .min(1)
+          .max(120)
+          .describe("Name of the application to connect"),
         applicationType: z
           .string()
           .trim()
           .min(1)
           .max(120)
-          .describe("For example: CFD solver, CAD tool, Python research package, or aerospace simulator"),
+          .describe(
+            "For example: CFD solver, CAD tool, Python research package, or aerospace simulator",
+          ),
       }),
     },
     ({ applicationName, applicationType }) => ({

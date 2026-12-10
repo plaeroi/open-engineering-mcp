@@ -21,6 +21,7 @@ const STABLE_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 export type ConnectorRegistryErrorCode =
   | "INVALID_CONNECTOR_METADATA"
   | "DUPLICATE_CONNECTOR_ID"
+  | "CONNECTOR_ALREADY_OWNED"
   | "CONNECTOR_NOT_FOUND"
   | "CONNECTOR_UNAVAILABLE";
 
@@ -41,6 +42,48 @@ export interface ConnectorLifecycleAdapter {
 }
 
 const connectorLifecycles = new WeakMap<Connector, ConnectorLifecycleAdapter>();
+const connectorOwners = new WeakMap<Connector, object>();
+
+function snapshotManagedIdentity(value: unknown): ConnectorIdentity {
+  if (!isRecord(value)) {
+    throw new ConnectorRegistryError(
+      "INVALID_CONNECTOR_METADATA",
+      "Connector identity must be an object.",
+    );
+  }
+  const {
+    id,
+    name,
+    description,
+    version,
+    applicationName,
+    applicationVersion,
+    implementationVersion,
+  } = value;
+  if (
+    typeof id !== "string" ||
+    typeof name !== "string" ||
+    typeof description !== "string" ||
+    typeof version !== "string" ||
+    typeof applicationName !== "string" ||
+    (applicationVersion !== undefined && typeof applicationVersion !== "string") ||
+    typeof implementationVersion !== "string"
+  ) {
+    throw new ConnectorRegistryError(
+      "INVALID_CONNECTOR_METADATA",
+      "Connector identity fields must be strings.",
+    );
+  }
+  return Object.freeze({
+    id,
+    name,
+    description,
+    version,
+    applicationName,
+    ...(applicationVersion === undefined ? {} : { applicationVersion }),
+    implementationVersion,
+  });
+}
 
 export function createManagedConnector(
   definition: Connector,
@@ -53,7 +96,7 @@ export function createManagedConnector(
         "Operational connector definitions cannot contain lifecycle methods.",
       );
     }
-    const identity = definition.identity;
+    const identity = snapshotManagedIdentity(definition.identity);
     const operations = definition.operations;
     const getStatus = definition.getStatus;
     const initialize = lifecycle.initialize;
@@ -449,47 +492,85 @@ export class ConnectorRegistry {
   private readonly connectors = new Map<string, ConnectorEntry>();
   private readonly unregistering = new Map<string, Promise<boolean>>();
   private readonly entriesByConnector = new WeakMap<Connector, ConnectorEntry>();
+  private readonly ownershipToken = Object.freeze({});
 
   registerConnector(connector: Connector): void {
+    if (typeof connector !== "object" || connector === null) {
+      throw new ConnectorRegistryError(
+        "INVALID_CONNECTOR_METADATA",
+        "A managed connector object is required.",
+      );
+    }
+    if (connectorOwners.has(connector)) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_ALREADY_OWNED",
+        "This managed connector instance is already owned by a registry.",
+      );
+    }
     if (!connectorLifecycles.has(connector)) {
       throw new ConnectorRegistryError(
         "INVALID_CONNECTOR_METADATA",
         "Connector lifecycle must be created through the managed connector factory.",
       );
     }
-    let snapshot: ConnectorMetadataSnapshot;
+    connectorOwners.set(connector, this.ownershipToken);
+    let registrationCompleted = false;
     try {
-      snapshot = snapshotConnector(connector);
-    } catch {
-      throw new ConnectorRegistryError(
-        "INVALID_CONNECTOR_METADATA",
-        "Connector metadata is invalid or could not be inspected.",
+      let snapshot: ConnectorMetadataSnapshot;
+      try {
+        snapshot = snapshotConnector(connector);
+      } catch {
+        throw new ConnectorRegistryError(
+          "INVALID_CONNECTOR_METADATA",
+          "Connector metadata is invalid or could not be inspected.",
+        );
+      }
+      const identity = snapshot.identity;
+      const id = identity.id;
+      const status = readStatus(connector);
+      if (status.state !== "uninitialized" && status.state !== "ready") {
+        throw new ConnectorRegistryError(
+          "CONNECTOR_UNAVAILABLE",
+          "A connector must be uninitialized or ready when registered.",
+        );
+      }
+      if (this.connectors.has(id) || this.unregistering.has(id)) {
+        throw new ConnectorRegistryError(
+          "DUPLICATE_CONNECTOR_ID",
+          `A connector with ID "${id}" is already registered or unregistering.`,
+        );
+      }
+      let entry!: ConnectorEntry;
+      const view = createConnectorView(identity, snapshot.operations, () =>
+        entry ? statusForEntry(entry) : Object.freeze({ state: "unavailable" }),
       );
+      entry = {
+        connector,
+        identity,
+        view,
+        activeExecutions: 0,
+        closing: false,
+        disposalAttempted: false,
+        initialization: { kind: "not_started" },
+        drain: null,
+      };
+      try {
+        this.connectors.set(id, entry);
+        this.entriesByConnector.set(connector, entry);
+        registrationCompleted = true;
+      } catch {
+        this.connectors.delete(id);
+        this.entriesByConnector.delete(connector);
+        throw new ConnectorRegistryError(
+          "INVALID_CONNECTOR_METADATA",
+          "Connector registration could not be completed.",
+        );
+      }
+    } finally {
+      if (!registrationCompleted && connectorOwners.get(connector) === this.ownershipToken) {
+        connectorOwners.delete(connector);
+      }
     }
-    const identity = snapshot.identity;
-    const id = identity.id;
-    if (this.connectors.has(id) || this.unregistering.has(id)) {
-      throw new ConnectorRegistryError(
-        "DUPLICATE_CONNECTOR_ID",
-        `A connector with ID "${id}" is already registered or unregistering.`,
-      );
-    }
-    let entry!: ConnectorEntry;
-    const view = createConnectorView(identity, snapshot.operations, () =>
-      entry ? statusForEntry(entry) : Object.freeze({ state: "unavailable" }),
-    );
-    entry = {
-      connector,
-      identity,
-      view,
-      activeExecutions: 0,
-      closing: false,
-      disposalAttempted: false,
-      initialization: { kind: "not_started" },
-      drain: null,
-    };
-    this.connectors.set(id, entry);
-    this.entriesByConnector.set(connector, entry);
   }
 
   discoverConnectors(): readonly RegisteredConnector[] {
@@ -681,6 +762,9 @@ export class ConnectorRegistry {
         if (deleted) {
           this.entriesByConnector.delete(entry.connector);
           connectorLifecycles.delete(entry.connector);
+          if (connectorOwners.get(entry.connector) === this.ownershipToken) {
+            connectorOwners.delete(entry.connector);
+          }
         }
         return deleted;
       });

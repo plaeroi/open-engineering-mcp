@@ -553,6 +553,58 @@ test("does not return success when handler output fails schema validation", asyn
   assert.equal(invocationCount, 1);
 });
 
+test("reports input validator cache exhaustion as an execution failure", async () => {
+  const operation = createOperation("input.cache.limit");
+  const connector = createConnector("test-connector", [operation]);
+  const registry = new ConnectorRegistry();
+  registry.registerConnector(connector.connector);
+  const validator = new JsonSchemaValidationAdapter(undefined, { maxCompiledSchemas: 1 });
+  assert.equal(
+    validator.validate(createOperation("prime.cache").inputSchema, { value: "x" }).ok,
+    true,
+  );
+  const engine = new ConnectorExecutionEngine(
+    registry,
+    new Map([[connector.connector, new Map([[operation.id, async () => connectorSuccess("ok")]])]]),
+    validator,
+  );
+
+  const result = await engine.execute(
+    "test-connector",
+    operation.id,
+    { value: "valid input" },
+    context(),
+  );
+  assertErrorCode(result, "EXECUTION_FAILED");
+  if (!result.ok) {
+    assert.doesNotMatch(JSON.stringify(result.error), /valid input/);
+  }
+});
+
+test("reports output validator cache exhaustion as an execution failure", async () => {
+  const operation = createOperation("output.cache.limit");
+  const connector = createConnector("test-connector", [operation]);
+  const registry = new ConnectorRegistry();
+  registry.registerConnector(connector.connector);
+  const validator = new JsonSchemaValidationAdapter(undefined, { maxCompiledSchemas: 1 });
+  const engine = new ConnectorExecutionEngine(
+    registry,
+    new Map([[connector.connector, new Map([[operation.id, async () => connectorSuccess("ok")]])]]),
+    validator,
+  );
+
+  const result = await engine.execute(
+    "test-connector",
+    operation.id,
+    { value: "valid input" },
+    context(),
+  );
+  assertErrorCode(result, "EXECUTION_FAILED");
+  if (!result.ok) {
+    assert.doesNotMatch(JSON.stringify(result.error), /valid input/);
+  }
+});
+
 test("rejects malformed schemas during registration without exposing schema details", () => {
   const missingInputOperation = createOperation("missing.input");
   const firstConnector = createConnector("missing-input", [missingInputOperation]);

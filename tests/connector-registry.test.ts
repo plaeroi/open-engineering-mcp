@@ -49,6 +49,7 @@ interface TestConnectorHandle {
   readonly connector: Connector;
   readonly definition: Connector;
   readonly disposalCount: () => number;
+  readonly setStatus: (status: ConnectorStatus) => void;
 }
 
 function createConnector(
@@ -57,9 +58,10 @@ function createConnector(
     readonly operations?: readonly OperationDescriptor[];
     readonly dispose?: () => Promise<void>;
     readonly initialize?: () => Promise<ConnectorResult<void>>;
+    readonly initialStatus?: ConnectorStatus;
   } = {},
 ): TestConnectorHandle {
-  let status: ConnectorStatus = { state: "uninitialized" };
+  let status: ConnectorStatus = options.initialStatus ?? { state: "uninitialized" };
   let disposalCount = 0;
   const identity: ConnectorIdentity = {
     id,
@@ -95,7 +97,14 @@ function createConnector(
       status = { state: "disposed" };
     },
   });
-  return { connector, definition, disposalCount: () => disposalCount };
+  return {
+    connector,
+    definition,
+    disposalCount: () => disposalCount,
+    setStatus(nextStatus) {
+      status = nextStatus;
+    },
+  };
 }
 
 function deferred<Value = void>(): {
@@ -136,6 +145,74 @@ test("rejects duplicate connector IDs", () => {
   );
 });
 
+test("rejects registering one managed instance twice in the same registry", () => {
+  const registry = new ConnectorRegistry();
+  const connector = createConnector("single-owner");
+  registry.registerConnector(connector.connector);
+
+  assert.throws(
+    () => registry.registerConnector(connector.connector),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_ALREADY_OWNED",
+  );
+  assert.deepEqual(
+    registry.discoverConnectors().map(({ identity }) => identity.id),
+    ["single-owner"],
+  );
+});
+
+test("snapshots identity at creation and prevents identity mutation after registration", () => {
+  const connector = createConnector("stable-identity");
+  Object.assign(connector.definition.identity, {
+    id: "changed.before.registration",
+    name: "Changed before registration",
+  });
+  assert.equal(connector.connector.identity.id, "stable-identity");
+  assert.equal(connector.connector.identity.name, "Connector stable-identity");
+
+  const registry = new ConnectorRegistry();
+  registry.registerConnector(connector.connector);
+  const view = registry.getConnector("stable-identity");
+  Object.assign(connector.definition.identity, {
+    id: "changed.after.registration",
+    name: "Changed after registration",
+  });
+  assert.equal(Reflect.set(connector.connector.identity, "id", "mutated"), false);
+  assert.equal(view.identity.id, "stable-identity");
+  assert.equal(registry.discoverConnectors()[0]?.identity.id, "stable-identity");
+  assert.throws(
+    () => registry.registerConnector(connector.connector),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_ALREADY_OWNED",
+  );
+  assert.deepEqual(
+    registry.discoverConnectors().map(({ identity }) => identity.id),
+    ["stable-identity"],
+  );
+});
+
+test("rejects invalid initial lifecycle states without reserving ownership", () => {
+  for (const initialStatus of [
+    { state: "initializing" },
+    { state: "unavailable" },
+    { state: "disposed" },
+  ] as const) {
+    const connector = createConnector(`invalid-${initialStatus.state}`, { initialStatus });
+    assert.throws(
+      () => new ConnectorRegistry().registerConnector(connector.connector),
+      (error: unknown) =>
+        error instanceof ConnectorRegistryError && error.code === "CONNECTOR_UNAVAILABLE",
+    );
+    connector.setStatus({ state: "uninitialized" });
+    const retryRegistry = new ConnectorRegistry();
+    retryRegistry.registerConnector(connector.connector);
+    assert.equal(
+      retryRegistry.getConnector(connector.connector.identity.id).identity.id,
+      connector.connector.identity.id,
+    );
+  }
+});
+
 test("looks up connectors and reports their lifecycle status", async () => {
   const registry = new ConnectorRegistry();
   const connector = createConnector("solver");
@@ -157,6 +234,27 @@ test("looks up connectors and reports their lifecycle status", async () => {
   assert.deepEqual(registry.getConnectorStatus("solver"), { state: "ready" });
   const lease = registry.acquireExecutionLease("solver");
   assert.equal(Reflect.get(lease.connector, "dispose"), undefined);
+  lease.release();
+});
+
+test("adopts ready connectors without invoking initialization twice", async () => {
+  let initializeCalls = 0;
+  const connector = createConnector("already-ready", {
+    initialStatus: { state: "ready" },
+    initialize: async () => {
+      initializeCalls += 1;
+      return connectorSuccess(undefined);
+    },
+  });
+  const registry = new ConnectorRegistry();
+  registry.registerConnector(connector.connector);
+
+  assert.deepEqual(await registry.initializeConnector("already-ready"), {
+    ok: true,
+    value: undefined,
+  });
+  assert.equal(initializeCalls, 0);
+  const lease = registry.acquireExecutionLease("already-ready");
   lease.release();
 });
 
@@ -352,6 +450,174 @@ test("unregister disposes before removal and coalesces concurrent requests", asy
   assert.equal(await registry.unregisterConnector("solver"), false);
 });
 
+test("exclusive ownership blocks another registry until disposal completes", async () => {
+  const registryA = new ConnectorRegistry();
+  const registryB = new ConnectorRegistry();
+  const disposal = deferred();
+  const connector = createConnector("cross-registry", {
+    initialStatus: { state: "ready" },
+    dispose: () => disposal.promise,
+  });
+  registryA.registerConnector(connector.connector);
+
+  assert.throws(
+    () => registryB.registerConnector(connector.connector),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_ALREADY_OWNED",
+  );
+  assert.throws(
+    () => registryB.acquireExecutionLease("cross-registry"),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_NOT_FOUND",
+  );
+
+  const leaseA = registryA.acquireExecutionLease("cross-registry");
+  const removal = registryA.unregisterConnector("cross-registry");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(connector.disposalCount(), 0);
+  assert.deepEqual(registryA.getConnectorStatus("cross-registry"), { state: "unavailable" });
+  assert.throws(
+    () => registryB.acquireExecutionLease("cross-registry"),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_NOT_FOUND",
+  );
+  assert.throws(
+    () => registryB.registerConnector(connector.connector),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_ALREADY_OWNED",
+  );
+
+  leaseA.release();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(connector.disposalCount(), 1);
+  assert.throws(
+    () => registryB.registerConnector(connector.connector),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_ALREADY_OWNED",
+  );
+  disposal.resolve();
+  assert.equal(await removal, true);
+  assert.equal(connector.disposalCount(), 1);
+  assert.throws(
+    () => registryB.registerConnector(connector.connector),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "INVALID_CONNECTOR_METADATA",
+  );
+});
+
+test("reserves connector ownership before calling its status callback", async () => {
+  const registryA = new ConnectorRegistry();
+  const registryB = new ConnectorRegistry();
+  const identity: ConnectorIdentity = {
+    id: "reentrant-registration",
+    name: "Reentrant connector",
+    description: "A connector that attempts nested registration.",
+    version: "0.1.0",
+    applicationName: "Test application",
+    implementationVersion: "0.1.0",
+  };
+  let connector!: Connector;
+  let attemptedNestedRegistration = false;
+  let nestedRegistrationError: unknown;
+  let disposalCount = 0;
+  let status: ConnectorStatus = { state: "uninitialized" };
+  connector = createManagedConnector(
+    {
+      identity,
+      operations: [readOperation()],
+      getStatus() {
+        if (!attemptedNestedRegistration) {
+          attemptedNestedRegistration = true;
+          try {
+            registryB.registerConnector(connector);
+          } catch (error) {
+            nestedRegistrationError = error;
+          }
+        }
+        return status;
+      },
+    },
+    {
+      async initialize() {
+        status = { state: "ready" };
+        return connectorSuccess(undefined);
+      },
+      async dispose() {
+        disposalCount += 1;
+        status = { state: "disposed" };
+      },
+    },
+  );
+
+  registryA.registerConnector(connector);
+
+  assert.ok(nestedRegistrationError instanceof ConnectorRegistryError);
+  assert.equal(nestedRegistrationError.code, "CONNECTOR_ALREADY_OWNED");
+  assert.deepEqual(
+    registryA.discoverConnectors().map(({ identity: registeredIdentity }) => registeredIdentity.id),
+    ["reentrant-registration"],
+  );
+  assert.deepEqual(registryB.discoverConnectors(), []);
+  assert.throws(
+    () => registryB.acquireExecutionLease("reentrant-registration"),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_NOT_FOUND",
+  );
+
+  assert.deepEqual(await registryA.initializeConnector("reentrant-registration"), {
+    ok: true,
+    value: undefined,
+  });
+  const lease = registryA.acquireExecutionLease("reentrant-registration");
+  const removal = registryA.unregisterConnector("reentrant-registration");
+  assert.equal(disposalCount, 0);
+  lease.release();
+  assert.equal(await removal, true);
+  assert.equal(disposalCount, 1);
+});
+
+test("a never-settling disposer retains ownership and does not report success", async () => {
+  const registryA = new ConnectorRegistry();
+  const registryB = new ConnectorRegistry();
+  const disposal = deferred();
+  const connector = createConnector("stalled-disposal", {
+    initialStatus: { state: "ready" },
+    dispose: () => disposal.promise,
+  });
+  registryA.registerConnector(connector.connector);
+
+  let settled = false;
+  const removal = registryA.unregisterConnector("stalled-disposal");
+  removal.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  const concurrentRemoval = registryA.unregisterConnector("stalled-disposal");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  assert.equal(connector.disposalCount(), 1);
+  assert.deepEqual(registryA.getConnectorStatus("stalled-disposal"), { state: "unavailable" });
+  assert.throws(
+    () => registryB.registerConnector(connector.connector),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_ALREADY_OWNED",
+  );
+  assert.throws(
+    () => registryB.acquireExecutionLease("stalled-disposal"),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_NOT_FOUND",
+  );
+
+  disposal.resolve();
+  assert.deepEqual(await Promise.all([removal, concurrentRemoval]), [true, true]);
+  assert.equal(connector.disposalCount(), 1);
+  assert.equal(registryA.discoverConnectors().length, 0);
+});
+
 test("retained connector views remain unavailable after unregistration", async () => {
   const registry = new ConnectorRegistry();
   const connector = createConnector("retained-view");
@@ -408,6 +674,11 @@ test("failed disposal leaves the connector registered", async () => {
       error instanceof ConnectorRegistryError && error.code === "CONNECTOR_UNAVAILABLE",
   );
   assert.equal(connector.disposalCount(), 1);
+  assert.throws(
+    () => new ConnectorRegistry().registerConnector(connector.connector),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_ALREADY_OWNED",
+  );
 });
 
 test("rejects invalid identity and duplicate operation metadata", () => {

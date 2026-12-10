@@ -29,7 +29,7 @@ The longer-term design is modular:
 
 1. **Protocol adapters:** official MCP SDKs and supported transports.
 2. **Core contracts:** connector identity, lifecycle, portable JSON Schema, capability metadata, and common errors.
-3. **In-memory registry:** local registration, stable-ID discovery, status reporting, safe unregistration, and execution leases.
+3. **In-memory registry:** local registration with exclusive connector-instance ownership, immutable identity snapshots, stable-ID discovery, status reporting, safe unregistration, and execution leases.
 4. **Execution runtime:** in-process handlers with input/output validation, bounded cancellation, and standardized results (implemented; not exposed through MCP).
 5. **Policy and execution gateway:** allowlists, least privilege, quotas, human approval, and audit events (not implemented; required before untrusted callers can invoke the runtime).
 6. **Interoperability:** units, coordinate frames, timestamps, and artifact references.

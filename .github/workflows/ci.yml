@@ -27,4 +27,3 @@ jobs:
 
       - name: Typecheck and test
         run: npm run check
-

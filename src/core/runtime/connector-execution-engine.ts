@@ -7,7 +7,10 @@ import {
   type ConnectorResult,
 } from "../contracts/result.js";
 import { parsePortableSchema, type JsonValue, type PortableSchema } from "../contracts/schema.js";
-import { JsonSchemaValidationAdapter } from "../adapters/json-schema-validation.js";
+import {
+  JsonSchemaValidationAdapter,
+  type SchemaValidationResult,
+} from "../adapters/json-schema-validation.js";
 import {
   ConnectorRegistry,
   ConnectorRegistryError,
@@ -395,21 +398,51 @@ function validateOutput(
   schema: unknown,
   value: unknown,
 ): ExecutionResult {
+  let result: SchemaValidationResult;
   try {
-    const result = validator.validate(schema, value);
-    if (result.ok) return connectorSuccess(result.value);
+    result = validator.validate(schema, value);
   } catch {
-    return failed(
-      "validation_failure",
-      "OUTPUT_VALIDATION_FAILED",
-      "The connector operation returned an invalid result.",
-    );
+    return executionFailed();
   }
-  return failed(
-    "validation_failure",
-    "OUTPUT_VALIDATION_FAILED",
-    "The connector operation returned an invalid result.",
-  );
+  try {
+    return result.ok ? connectorSuccess(result.value) : validationFailure(result, "output");
+  } catch {
+    return executionFailed();
+  }
+}
+
+function validationFailure(
+  result: SchemaValidationResult,
+  direction: "input" | "output",
+): ExecutionResult {
+  try {
+    if (result.ok) return executionFailed();
+    switch (result.error.code) {
+      case "VALIDATION_FAILED":
+      case "INVALID_JSON_VALUE":
+      case "VALIDATION_LIMIT_EXCEEDED":
+        return direction === "input"
+          ? failed(
+              "validation_failure",
+              "INPUT_VALIDATION_FAILED",
+              "The input did not satisfy the operation schema.",
+            )
+          : failed(
+              "validation_failure",
+              "OUTPUT_VALIDATION_FAILED",
+              "The connector operation returned an invalid result.",
+            );
+      case "INVALID_SCHEMA":
+      case "UNSUPPORTED_SCHEMA":
+      case "SCHEMA_LIMIT_EXCEEDED":
+      case "VALIDATOR_FAILURE":
+        return executionFailed();
+      default:
+        return executionFailed();
+    }
+  } catch {
+    return executionFailed();
+  }
 }
 
 function normalizeHandlerResult(
@@ -676,18 +709,15 @@ export class ConnectorExecutionEngine {
       }
       const executableOperation = snapshot.operation;
 
-      let inputValidation: ReturnType<JsonSchemaValidationAdapter["validate"]> | undefined;
+      let inputValidation: SchemaValidationResult | undefined;
       try {
         inputValidation = this.validator.validate(executableOperation.inputSchema, input);
       } catch {
-        inputValidation = undefined;
+        return executionFailed();
       }
-      if (!inputValidation?.ok) {
-        return failed(
-          "validation_failure",
-          "INPUT_VALIDATION_FAILED",
-          "The input did not satisfy the operation schema.",
-        );
+      if (!inputValidation) return executionFailed();
+      if (!inputValidation.ok) {
+        return validationFailure(inputValidation, "input");
       }
 
       let status: ConnectorStatus;

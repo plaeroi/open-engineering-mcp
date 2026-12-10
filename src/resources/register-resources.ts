@@ -1,7 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { PROJECT_INFO } from "../core/project-info.js";
 
-const PLATFORM_OVERVIEW = `# ${PROJECT_INFO.name}\n\n` +
+const PLATFORM_OVERVIEW =
+  `# ${PROJECT_INFO.name}\n\n` +
   "An open-source foundation for connecting engineering and scientific applications to AI assistants through the Model Context Protocol (MCP).\n\n" +
   "## Current status\n\n" +
   `- Version: ${PROJECT_INFO.version}\n` +

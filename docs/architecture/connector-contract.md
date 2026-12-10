@@ -1,11 +1,12 @@
 # Connector Contracts and Execution
 
 The connector foundation separates portable operation metadata, registry-owned
-connector lifecycle, handler implementations, and execution orchestration. Operation
-schemas use immutable JSON Schema Draft 2020-12 documents; the in-memory
-registry validates metadata, snapshots it at registration, and coordinates
-connector availability. The snapshot includes identity, operation descriptors,
-schemas, classifications, policy references, approval metadata, and timeouts.
+connector lifecycle, handler implementations, and execution orchestration.
+Operation schemas use immutable JSON Schema Draft 2020-12 documents; the
+in-memory registry validates metadata, snapshots it at registration, and
+coordinates connector availability. The snapshot includes identity, operation
+descriptors, schemas, classifications, policy references, approval metadata,
+and timeouts.
 Registry lookups expose immutable metadata and status through an operational
 `ConnectorView`; neither the view nor the registered operational connector
 exposes initialization or disposal methods.
@@ -14,38 +15,63 @@ exposes initialization or disposal methods.
 
 The trusted composition root creates operational connector objects with
 `createManagedConnector(definition, lifecycle)` and registers the returned
-object. The `definition` contains identity, operations, and status only. The
-lifecycle adapter supplies initialization and disposal callbacks and is kept
-in a registry-private `WeakMap`; it is not exposed through connector views.
-The registry is the sole coordinator that invokes those callbacks. Code that
-constructs the lifecycle adapter is trusted composition-root code and must not
-give that capability to ordinary connector consumers. The registry cannot
-prevent trusted code that already holds an adapter or its original callback
-from invoking that callback directly.
+object. The factory copies and freezes the declared identity fields; later
+changes to the caller's identity object cannot change the managed connector's
+ID. The `definition` contains identity, operations, and status only. Operation
+metadata is deeply snapshotted and frozen when registered.
 
-Initialization is requested with `initializeConnector(id)`. Concurrent
-requests share one initialization attempt; a connector already reporting
-`ready` succeeds without another callback. Initialization failure is
-sanitized, cached, and leaves the connector unavailable; initialization is
-not implicitly retried. Execution leases are rejected while initialization
-is in progress or after it fails.
+The lifecycle adapter supplies initialization and disposal callbacks and is
+kept in a module-private `WeakMap`. A second module-private ownership map binds
+each managed connector object to at most one registry. Ownership is reserved
+synchronously only after registration validation succeeds. It remains held
+through initialization, execution leases, and disposal; failed disposal keeps
+the unavailable registration and its ownership. Ownership is released only
+after disposal succeeds and the registration is removed. Re-registration of a
+disposed managed object is rejected because its lifecycle adapter has been
+retired.
+
+The registry is the lifecycle coordinator for ordinary users of the managed
+connector and its views. The trusted code that creates a lifecycle adapter
+necessarily retains its original callback references and can invoke them
+directly; it must not share those references with ordinary connector
+consumers. This guarantee is an architectural trust boundary, not a way to
+revoke callbacks already held by trusted code.
+
+Registration accepts two initial states:
+
+- `uninitialized`: the registry can initialize it with
+  `initializeConnector(id)`.
+- `ready`: the registry adopts it as already initialized and does not invoke
+  the initialization callback. The trusted composition root is responsible
+  for establishing that ready state before registration. This preserves
+  pre-initialized connectors without initializing them twice.
+
+Registration rejects `initializing`, `unavailable`, and `disposed` states.
+Concurrent initialization requests share one attempt. A failed initialization
+is sanitized and cached, leaves the connector unavailable, and is not
+implicitly retried. Execution leases are rejected during initialization and
+after initialization failure.
 
 Unregistration marks the connector unavailable synchronously, preventing new
 initialization and execution. If initialization is in progress, unregistration
 waits for it to settle; it then waits for active execution leases to drain and
 invokes disposal at most once. Concurrent unregistration requests share the
-same operation. After successful disposal the registration is removed; a
-later unregistration returns `false`. If disposal fails, the connector remains
-registered but unavailable, and a later attempt reports the failure without
-calling disposal again. Retained views report `unavailable` once unregistration
-starts and do not provide lifecycle methods. Initialization has no independent
-timeout, so an initialization callback that never settles also blocks
-unregistration and disposal indefinitely.
+same operation. After successful disposal and removal, a later unregistration
+returns `false`. If disposal fails, the connector remains registered but
+unavailable, retains ownership, and cannot be disposed again by a later call.
+Retained views report `unavailable` once unregistration starts and do not
+provide lifecycle methods.
 
-These are runtime guarantees enforced by the registry and the frozen
-operational connector/view objects, not merely TypeScript `readonly`
-conventions. They protect ordinary users of those objects, not malicious or
-trusted composition-root code that retains lifecycle callback capabilities.
+Neither initialization nor disposal has a timeout. If either callback never
+settles, unregistration remains pending, the connector remains unavailable,
+and ownership stays held. A pending disposal is not reported as successful.
+The registry does not claim that a callback stopped when a caller stops
+waiting; no caller wait timeout is currently provided.
+
+These are runtime guarantees for registry ownership, identity snapshots, and
+public views, not merely TypeScript `readonly` conventions. The factory's
+identity snapshot is frozen; operation metadata is deeply frozen in the
+registered view.
 
 ## Metadata and classification
 
@@ -107,7 +133,11 @@ Execution errors use stable `ConnectorResult` codes such as
 `INPUT_VALIDATION_FAILED`, `OUTPUT_VALIDATION_FAILED`, `EXECUTION_FAILED`,
 `EXECUTION_TIMEOUT`, and `EXECUTION_CANCELLED`. Error descriptions are fixed,
 safe messages and never interpolate raw input, stack traces, or
-handler-supplied descriptions.
+handler-supplied descriptions. Caller-value failures (`VALIDATION_FAILED`,
+`INVALID_JSON_VALUE`, and `VALIDATION_LIMIT_EXCEEDED`) map to the appropriate
+input/output validation code. Validator or schema infrastructure failures,
+including compiled-schema cache exhaustion, map to `EXECUTION_FAILED` rather
+than blaming the caller's input or handler output.
 
 ## Deadlines, cancellation, and lifecycle
 
