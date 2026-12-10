@@ -576,6 +576,233 @@ test("reserves connector ownership before calling its status callback", async ()
   assert.equal(disposalCount, 1);
 });
 
+test("does not start initialization when getStatus begins unregistration", async () => {
+  const registry = new ConnectorRegistry();
+  const id = "reentrant-init";
+  let status: ConnectorStatus = { state: "uninitialized" };
+  let getStatusArmed = false;
+  let unregistrationStarted = false;
+  let removal: Promise<boolean> | undefined;
+  let initializeCalls = 0;
+  let disposeCalls = 0;
+  const connector = createManagedConnector(
+    {
+      identity: {
+        id,
+        name: "Reentrant initialization",
+        description: "Starts unregistration from getStatus.",
+        version: "0.1.0",
+        applicationName: "Test application",
+        implementationVersion: "0.1.0",
+      },
+      operations: [readOperation()],
+      getStatus() {
+        if (getStatusArmed && !unregistrationStarted) {
+          unregistrationStarted = true;
+          removal = registry.unregisterConnector(id);
+        }
+        return status;
+      },
+    },
+    {
+      async initialize() {
+        initializeCalls += 1;
+        status = { state: "ready" };
+        return connectorSuccess(undefined);
+      },
+      async dispose() {
+        disposeCalls += 1;
+        status = { state: "disposed" };
+      },
+    },
+  );
+  registry.registerConnector(connector);
+  getStatusArmed = true;
+
+  const result = await registry.initializeConnector(id);
+
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error.code, "CONNECTOR_UNAVAILABLE");
+  assert.equal(initializeCalls, 0);
+  assert.ok(removal);
+  assert.equal(await removal, true);
+  assert.equal(disposeCalls, 1);
+});
+
+test("does not grant a lease when getStatus begins unregistration", async () => {
+  const registry = new ConnectorRegistry();
+  const id = "reentrant-lease";
+  let getStatusArmed = false;
+  let unregistrationStarted = false;
+  let removal: Promise<boolean> | undefined;
+  let disposeCalls = 0;
+  const connector = createManagedConnector(
+    {
+      identity: {
+        id,
+        name: "Reentrant lease",
+        description: "Starts unregistration from getStatus.",
+        version: "0.1.0",
+        applicationName: "Test application",
+        implementationVersion: "0.1.0",
+      },
+      operations: [readOperation()],
+      getStatus() {
+        if (getStatusArmed && !unregistrationStarted) {
+          unregistrationStarted = true;
+          removal = registry.unregisterConnector(id);
+        }
+        return { state: "ready" };
+      },
+    },
+    {
+      async initialize() {
+        return connectorSuccess(undefined);
+      },
+      async dispose() {
+        disposeCalls += 1;
+      },
+    },
+  );
+  registry.registerConnector(connector);
+  getStatusArmed = true;
+
+  assert.throws(
+    () => registry.acquireExecutionLease(id),
+    (error: unknown) =>
+      error instanceof ConnectorRegistryError && error.code === "CONNECTOR_UNAVAILABLE",
+  );
+  assert.ok(removal);
+  assert.equal(await removal, true);
+  assert.equal(disposeCalls, 1);
+});
+
+test("coalesces recursive initialization from getStatus", async () => {
+  const registry = new ConnectorRegistry();
+  const id = "recursive-init";
+  const initialization = deferred<ConnectorResult<void>>();
+  const initializationStarted = deferred<void>();
+  let status: ConnectorStatus = { state: "uninitialized" };
+  let getStatusArmed = false;
+  let recursiveCallMade = false;
+  let recursiveInitialization: Promise<ConnectorResult<void>> | undefined;
+  let initializeCalls = 0;
+  const connector = createManagedConnector(
+    {
+      identity: {
+        id,
+        name: "Recursive initialization",
+        description: "Recursively initializes from getStatus.",
+        version: "0.1.0",
+        applicationName: "Test application",
+        implementationVersion: "0.1.0",
+      },
+      operations: [readOperation()],
+      getStatus() {
+        if (getStatusArmed && !recursiveCallMade) {
+          recursiveCallMade = true;
+          recursiveInitialization = registry.initializeConnector(id);
+        }
+        return status;
+      },
+    },
+    {
+      async initialize() {
+        initializeCalls += 1;
+        initializationStarted.resolve();
+        const result = await initialization.promise;
+        if (result.ok) status = { state: "ready" };
+        return result;
+      },
+      async dispose() {
+        status = { state: "disposed" };
+      },
+    },
+  );
+  registry.registerConnector(connector);
+  getStatusArmed = true;
+
+  const outerInitialization = registry.initializeConnector(id);
+  assert.equal(recursiveInitialization, outerInitialization);
+  await initializationStarted.promise;
+  assert.equal(initializeCalls, 1);
+  initialization.resolve(connectorSuccess(undefined));
+  assert.deepEqual(await Promise.all([outerInitialization, recursiveInitialization]), [
+    { ok: true, value: undefined },
+    { ok: true, value: undefined },
+  ]);
+});
+
+test("unregistration waits for recursively initialized work", async () => {
+  const registry = new ConnectorRegistry();
+  const id = "recursive-init-removal";
+  const initialization = deferred<ConnectorResult<void>>();
+  const initializationStarted = deferred<void>();
+  let status: ConnectorStatus = { state: "uninitialized" };
+  let getStatusArmed = false;
+  let recursiveCallMade = false;
+  let recursiveInitialization: Promise<ConnectorResult<void>> | undefined;
+  let removal: Promise<boolean> | undefined;
+  let initializeCalls = 0;
+  let disposeCalls = 0;
+  const connector = createManagedConnector(
+    {
+      identity: {
+        id,
+        name: "Recursive initialization with removal",
+        description: "Recursively initializes before unregistration.",
+        version: "0.1.0",
+        applicationName: "Test application",
+        implementationVersion: "0.1.0",
+      },
+      operations: [readOperation()],
+      getStatus() {
+        if (getStatusArmed && !recursiveCallMade) {
+          recursiveCallMade = true;
+          recursiveInitialization = registry.initializeConnector(id);
+          // Close after the status check reserves this attempt but before its initializer runs.
+          queueMicrotask(() => {
+            removal = registry.unregisterConnector(id);
+          });
+        }
+        return status;
+      },
+    },
+    {
+      async initialize() {
+        initializeCalls += 1;
+        initializationStarted.resolve();
+        const result = await initialization.promise;
+        if (result.ok) status = { state: "ready" };
+        return result;
+      },
+      async dispose() {
+        disposeCalls += 1;
+        status = { state: "disposed" };
+      },
+    },
+  );
+  registry.registerConnector(connector);
+  getStatusArmed = true;
+
+  const outerInitialization = registry.initializeConnector(id);
+  assert.equal(recursiveInitialization, outerInitialization);
+  await initializationStarted.promise;
+  assert.equal(initializeCalls, 1);
+  assert.ok(removal);
+  assert.equal(disposeCalls, 0);
+
+  initialization.resolve(connectorSuccess(undefined));
+  assert.deepEqual(await Promise.all([outerInitialization, recursiveInitialization]), [
+    { ok: true, value: undefined },
+    { ok: true, value: undefined },
+  ]);
+  assert.equal(await removal, true);
+  assert.equal(disposeCalls, 1);
+  assert.deepEqual(connector.getStatus(), { state: "disposed" });
+  assert.deepEqual(registry.discoverConnectors(), []);
+});
+
 test("a never-settling disposer retains ownership and does not report success", async () => {
   const registryA = new ConnectorRegistry();
   const registryB = new ConnectorRegistry();

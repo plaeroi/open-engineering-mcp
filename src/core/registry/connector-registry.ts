@@ -616,32 +616,47 @@ export class ConnectorRegistry {
       return Promise.resolve(entry.initialization.result);
     }
 
+    let resolveInitialization!: (result: ConnectorResult<void>) => void;
+    const promise = new Promise<ConnectorResult<void>>((resolve) => {
+      resolveInitialization = resolve;
+    });
+    entry.initialization = { kind: "in_progress", promise };
+    let completed = false;
+    const complete = (result: ConnectorResult<void>): void => {
+      if (completed) return;
+      completed = true;
+      if (entry.initialization.kind === "in_progress" && entry.initialization.promise === promise) {
+        entry.initialization = { kind: "complete", result };
+      }
+      resolveInitialization(result);
+    };
+
     let status: ConnectorStatus;
     try {
       status = readStatus(entry.connector);
     } catch {
-      const result = initializationFailure();
-      entry.initialization = { kind: "complete", result };
-      return Promise.resolve(result);
+      complete(initializationFailure());
+      return promise;
+    }
+    if (entry.closing || this.connectors.get(id) !== entry) {
+      complete(initializationFailure());
+      return promise;
     }
     if (status.state === "ready") {
-      const result = connectorSuccess(undefined);
-      entry.initialization = { kind: "complete", result };
-      return Promise.resolve(result);
+      complete(connectorSuccess(undefined));
+      return promise;
     }
     if (status.state !== "uninitialized") {
-      const result = initializationFailure();
-      entry.initialization = { kind: "complete", result };
-      return Promise.resolve(result);
+      complete(initializationFailure());
+      return promise;
     }
 
     const lifecycle = connectorLifecycles.get(entry.connector);
     if (!lifecycle) {
-      const result = initializationFailure();
-      entry.initialization = { kind: "complete", result };
-      return Promise.resolve(result);
+      complete(initializationFailure());
+      return promise;
     }
-    const promise = Promise.resolve()
+    void Promise.resolve()
       .then(async () => {
         let result: unknown;
         try {
@@ -649,16 +664,10 @@ export class ConnectorRegistry {
         } catch {
           result = undefined;
         }
-        const normalized = normalizeInitializationResult(entry.connector, result);
-        entry.initialization = { kind: "complete", result: normalized };
-        return normalized;
+        return normalizeInitializationResult(entry.connector, result);
       })
-      .catch(() => {
-        const result = initializationFailure();
-        entry.initialization = { kind: "complete", result };
-        return result;
-      });
-    entry.initialization = { kind: "in_progress", promise };
+      .then(complete)
+      .catch(() => complete(initializationFailure()));
     return promise;
   }
 
@@ -699,7 +708,8 @@ export class ConnectorRegistry {
       );
     }
 
-    if (this.getConnectorStatus(id).state !== "ready") {
+    const status = this.getConnectorStatus(id);
+    if (entry.closing || this.connectors.get(id) !== entry || status.state !== "ready") {
       throw new ConnectorRegistryError(
         "CONNECTOR_UNAVAILABLE",
         "The connector is not ready or its status could not be confirmed.",
