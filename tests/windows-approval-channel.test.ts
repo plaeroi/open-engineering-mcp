@@ -327,8 +327,9 @@ test(
       protocol.close();
     }
 
-    const probe = openDatabase(join(directory, "audit.sqlite"));
+    const probe = new sqlite.DatabaseSync(join(directory, "audit.sqlite"), { readOnly: true });
     try {
+      probe.exec("PRAGMA busy_timeout = 1000");
       const count = probe.prepare("SELECT count(*) AS count FROM audit_events");
       for (let attempt = 0; attempt < 50 && count.get()?.count !== 7; attempt++) await delay(100);
       assert.equal(

@@ -203,8 +203,9 @@ test(
     assert.equal((await convert(approvedInput)).kind, "not_executed");
 
     const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
-    const archive = new sqlite.DatabaseSync(join(directory, "audit.sqlite"));
+    const archive = new sqlite.DatabaseSync(join(directory, "audit.sqlite"), { readOnly: true });
     try {
+      archive.exec("PRAGMA busy_timeout = 1000");
       const count = archive.prepare("SELECT count(*) AS count FROM audit_events");
       for (let attempt = 0; attempt < 30 && count.get()?.count !== 5; attempt++) await delay(100);
       assert.equal(count.get()?.count, 5);
