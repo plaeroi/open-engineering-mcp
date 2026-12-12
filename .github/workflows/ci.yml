@@ -60,3 +60,17 @@ jobs:
           }
           & ./tests/windows-approval-pipe.ps1 -SecurityOnly
           npm run check
+
+  codespaces-container:
+    name: Codespaces container smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Start dev container and verify Linux checks
+        uses: devcontainers/ci@v0.3
+        with:
+          push: never
+          runCmd: npm run check && npm run format:check

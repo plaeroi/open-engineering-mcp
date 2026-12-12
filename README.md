@@ -56,6 +56,13 @@ npx @modelcontextprotocol/inspector node --import tsx ./src/server.ts
 
 See [Getting Started](docs/getting-started.md) for a step-by-step local setup and MCP Inspector walkthrough.
 
+## Develop in Codespaces
+
+A checked-in Linux / Node.js 24 dev container installs dependencies with `npm ci`.
+Follow the [Codespaces walkthrough](docs/codespaces.md) to create an environment,
+run checks, and try Linux approvals. SOLIDWORKS and its Windows approval service
+stay on your local PC; no cloud-to-PC bridge is configured.
+
 ## Try the Windows approval demo
 
 Use a regular Windows PowerShell 7 session, a Node.js runtime with built-in

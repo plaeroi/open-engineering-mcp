@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-Install Node.js 22, npm 10+, Git, GitHub Desktop, and Visual Studio Code. Node.js 22 is the recommended local runtime.
+For local development, install Node.js 22 or 24, npm 10+, and Git. Visual Studio Code and GitHub Desktop are optional. For browser-based Linux development, follow the [Codespaces walkthrough](codespaces.md); SOLIDWORKS checks still run on your local Windows PC.
 
 ## Install and check
 
