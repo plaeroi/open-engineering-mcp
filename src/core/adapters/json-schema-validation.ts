@@ -53,7 +53,13 @@ function failure(code: SchemaValidationErrorCode, description: string): SchemaVa
   return { ok: false, error: { code, description } };
 }
 
-function cloneInput(value: unknown, limits: SchemaValidationLimits): JsonValue {
+function cloneInput(
+  value: unknown,
+  limits: SchemaValidationLimits,
+  mode: "ordinary" | "execution_input" | "execution_snapshot",
+): JsonValue {
+  // Unicode mode matches lone surrogates but allows valid pairs.
+  const loneSurrogate = /[\uD800-\uDFFF]/u;
   const ancestors = new WeakSet<object>();
   let nodes = 0;
   let bytes = 0;
@@ -65,6 +71,9 @@ function cloneInput(value: unknown, limits: SchemaValidationLimits): JsonValue {
     }
     if (current === null || typeof current === "boolean") return current;
     if (typeof current === "string") {
+      if (mode !== "ordinary" && loneSurrogate.test(current)) {
+        throw new JsonValueInspectionError("INVALID_JSON_VALUE");
+      }
       bytes += Buffer.byteLength(current, "utf8");
       if (bytes > limits.maxValidationBytes) {
         throw new JsonValueInspectionError("VALIDATION_LIMIT_EXCEEDED");
@@ -110,7 +119,7 @@ function cloneInput(value: unknown, limits: SchemaValidationLimits): JsonValue {
           }
           output.push(visit(descriptor.value, depth + 1));
         }
-        return output;
+        return mode === "execution_snapshot" ? Object.freeze(output) : output;
       }
       const prototype = Object.getPrototypeOf(current);
       if (prototype !== Object.prototype && prototype !== null) {
@@ -119,7 +128,7 @@ function cloneInput(value: unknown, limits: SchemaValidationLimits): JsonValue {
 
       const output: Record<string, JsonValue> = {};
       for (const key of Reflect.ownKeys(current)) {
-        if (typeof key !== "string") {
+        if (typeof key !== "string" || (mode !== "ordinary" && loneSurrogate.test(key))) {
           throw new JsonValueInspectionError("INVALID_JSON_VALUE");
         }
         bytes += Buffer.byteLength(key, "utf8");
@@ -137,7 +146,7 @@ function cloneInput(value: unknown, limits: SchemaValidationLimits): JsonValue {
           writable: true,
         });
       }
-      return output;
+      return mode === "execution_snapshot" ? Object.freeze(output) : output;
     } finally {
       ancestors.delete(current);
     }
@@ -173,6 +182,18 @@ export class JsonSchemaValidationAdapter {
   }
 
   validate(schemaInput: unknown, input: unknown): SchemaValidationResult {
+    return this.validateValue(schemaInput, input, false);
+  }
+
+  validateExecutionInput(schemaInput: unknown, input: unknown): SchemaValidationResult {
+    return this.validateValue(schemaInput, input, true);
+  }
+
+  private validateValue(
+    schemaInput: unknown,
+    input: unknown,
+    executionInput: boolean,
+  ): SchemaValidationResult {
     let schema: PortableSchema;
     try {
       schema = parsePortableSchema(schemaInput, this.limits);
@@ -183,9 +204,13 @@ export class JsonSchemaValidationAdapter {
       return failure("INVALID_SCHEMA", "The portable schema is invalid.");
     }
 
+    if (executionInput && schema.direction !== "input") {
+      return failure("INVALID_SCHEMA", "Execution requires an input schema.");
+    }
+
     let value: JsonValue;
     try {
-      value = cloneInput(input, this.limits);
+      value = cloneInput(input, this.limits, executionInput ? "execution_input" : "ordinary");
     } catch (error) {
       if (error instanceof JsonValueInspectionError) {
         if (error.code === "VALIDATION_LIMIT_EXCEEDED") {
@@ -258,7 +283,14 @@ export class JsonSchemaValidationAdapter {
     }
 
     try {
-      return { ok: true, value: cloneInput(result.data, this.limits) };
+      return {
+        ok: true,
+        value: cloneInput(
+          result.data,
+          this.limits,
+          executionInput ? "execution_snapshot" : "ordinary",
+        ),
+      };
     } catch {
       return failure("VALIDATOR_FAILURE", "The schema validator returned a non-JSON result.");
     }

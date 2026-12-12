@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   Connector,
   ConnectorIdentity,
@@ -138,12 +139,18 @@ export interface RegisteredConnector {
   readonly status: ConnectorStatus;
 }
 
+export interface ConnectorRegistration {
+  readonly id: string;
+  readonly connector: ConnectorView;
+}
+
 export interface ConnectorExecutionLease {
   readonly connector: ConnectorView;
   release(): void;
 }
 
 interface ConnectorEntry {
+  readonly registration: ConnectorRegistration;
   readonly connector: Connector;
   readonly identity: ConnectorIdentity;
   readonly view: ConnectorView;
@@ -545,6 +552,7 @@ export class ConnectorRegistry {
         entry ? statusForEntry(entry) : Object.freeze({ state: "unavailable" }),
       );
       entry = {
+        registration: Object.freeze({ id: randomUUID(), connector: view }),
         connector,
         identity,
         view,
@@ -585,6 +593,10 @@ export class ConnectorRegistry {
   }
 
   getConnector(id: string): ConnectorView {
+    return this.getRegistration(id).connector;
+  }
+
+  getRegistration(id: string): ConnectorRegistration {
     const entry = this.connectors.get(id);
     if (!entry) {
       throw new ConnectorRegistryError(
@@ -592,7 +604,7 @@ export class ConnectorRegistry {
         "No connector is registered with the requested ID.",
       );
     }
-    return entry.view;
+    return entry.registration;
   }
 
   initializeConnector(id: string): Promise<ConnectorResult<void>> {
@@ -693,12 +705,18 @@ export class ConnectorRegistry {
     return statusForEntry(entry);
   }
 
-  acquireExecutionLease(id: string): ConnectorExecutionLease {
+  acquireExecutionLease(id: string, expectedRegistrationId?: string): ConnectorExecutionLease {
     const entry = this.connectors.get(id);
     if (!entry) {
       throw new ConnectorRegistryError(
         "CONNECTOR_NOT_FOUND",
         "No connector is registered with the requested ID.",
+      );
+    }
+    if (expectedRegistrationId !== undefined && entry.registration.id !== expectedRegistrationId) {
+      throw new ConnectorRegistryError(
+        "CONNECTOR_UNAVAILABLE",
+        "The requested connector registration is no longer current.",
       );
     }
     if (entry.closing) {

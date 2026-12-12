@@ -433,6 +433,29 @@ test("unknown connector lookup reports a typed registry error", () => {
   );
 });
 
+test("registration identity prevents a stale lease from reaching a replacement", async () => {
+  const registry = new ConnectorRegistry();
+  registry.registerConnector(createConnector("solver").connector);
+  await registry.initializeConnector("solver");
+  const original = registry.getRegistration("solver");
+  assert.equal(registry.getRegistration("solver").id, original.id);
+  registry.acquireExecutionLease("solver", original.id).release();
+
+  assert.equal(await registry.unregisterConnector("solver"), true);
+  registry.registerConnector(createConnector("solver").connector);
+  await registry.initializeConnector("solver");
+  const replacement = registry.getRegistration("solver");
+  assert.notEqual(replacement.id, original.id);
+  assert.throws(
+    () => registry.acquireExecutionLease("solver", original.id),
+    (error) => error instanceof ConnectorRegistryError && error.code === "CONNECTOR_UNAVAILABLE",
+  );
+
+  const lease = registry.acquireExecutionLease("solver", replacement.id);
+  assert.equal(lease.connector, replacement.connector);
+  lease.release();
+});
+
 test("unregister disposes before removal and coalesces concurrent requests", async () => {
   const registry = new ConnectorRegistry();
   const connector = createConnector("solver");

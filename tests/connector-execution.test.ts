@@ -1,3 +1,7 @@
+import { createSecretKey } from "node:crypto";
+import { SqliteSecurityStore } from "../src/adapters/storage/sqlite-security-store.ts";
+import { ApprovalService } from "../src/core/approval/approval-service.ts";
+import { ExecutionGateway } from "../src/core/runtime/execution-gateway.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type {
@@ -27,13 +31,13 @@ import {
 } from "../src/core/registry/connector-registry.ts";
 import {
   ConnectorExecutionConfigurationError,
-  ConnectorExecutionEngine,
+  createInternalExecutionRuntime,
   type ExecutionRequestContext,
   type OperationExecutionContext,
   type OperationHandler,
   type OperationHandlerBinding,
   type OperationHandlerRegistry,
-} from "../src/core/runtime/connector-execution-engine.ts";
+} from "../src/core/runtime/internal-execution-runner.ts";
 
 interface TestConnectorHandle {
   readonly connector: Connector;
@@ -144,14 +148,14 @@ function createConnector(
   };
 }
 
-function createEngine(
+function createTestRuntime(
   connector: TestConnectorHandle,
   operationHandlers: ReadonlyMap<string, OperationHandler>,
-): { readonly registry: ConnectorRegistry; readonly engine: ConnectorExecutionEngine } {
+) {
   const registry = new ConnectorRegistry();
   registry.registerConnector(connector.connector);
   const handlers: OperationHandlerRegistry = new Map([[connector.connector, operationHandlers]]);
-  return { registry, engine: new ConnectorExecutionEngine(registry, handlers) };
+  return { registry, ...createInternalExecutionRuntime(registry, handlers) };
 }
 
 function context(
@@ -222,9 +226,9 @@ test("resolves connector and operation, validates values, and propagates context
       `${executionContext.connectorId}:${executionContext.operationId}:${getInputValue(input)}`,
     );
   };
-  const { engine } = createEngine(connector, new Map([[operation.id, handler]]));
+  const { runner } = createTestRuntime(connector, new Map([[operation.id, handler]]));
 
-  const result = await engine.execute(
+  const result = await runner.execute(
     "test-connector",
     operation.id,
     { value: "payload" },
@@ -265,13 +269,13 @@ test("copies caller-owned handler maps and validates complete operation bindings
   };
   const inner = new Map([[operation.id, selectedHandler]]);
   const outer = new Map([[connector.connector, inner]]);
-  const engine = new ConnectorExecutionEngine(registry, outer);
+  const { runner } = createInternalExecutionRuntime(registry, outer);
 
   outer.clear();
   inner.set(operation.id, replacementHandler);
 
   assert.deepEqual(
-    await engine.execute("test-connector", operation.id, { value: "x" }, context()),
+    await runner.execute("test-connector", operation.id, { value: "x" }, context()),
     { ok: true, value: "selected" },
   );
   assert.equal(selectedHandlerCalls, 1);
@@ -287,14 +291,14 @@ test("rejects missing, extra, and duplicate handler bindings during setup", () =
   const handler: OperationHandler = async () => connectorSuccess("ok");
 
   assert.throws(
-    () => new ConnectorExecutionEngine(registry, new Map([[connector.connector, new Map()]])),
+    () => createInternalExecutionRuntime(registry, new Map([[connector.connector, new Map()]])),
     (error: unknown) =>
       error instanceof ConnectorExecutionConfigurationError &&
       error.code === "MISSING_HANDLER_BINDING",
   );
   assert.throws(
     () =>
-      new ConnectorExecutionEngine(
+      createInternalExecutionRuntime(
         registry,
         new Map([
           [
@@ -317,17 +321,17 @@ test("rejects missing, extra, and duplicate handler bindings during setup", () =
     { connector: connector.connector, operationId: first.id, handler },
   ];
   assert.throws(
-    () => new ConnectorExecutionEngine(registry, duplicateBindings),
+    () => createInternalExecutionRuntime(registry, duplicateBindings),
     (error: unknown) =>
       error instanceof ConnectorExecutionConfigurationError &&
       error.code === "DUPLICATE_HANDLER_BINDING",
   );
 });
 
-test("allows explicit handler setup for connectors registered after engine construction", async () => {
+test("allows explicit handler setup for connectors registered after runtime creation", async () => {
   const initialOperation = createOperation("initial.run");
   const initialConnector = createConnector("initial-connector", [initialOperation]);
-  const { engine, registry } = createEngine(
+  const { runner, registry, registerHandlers } = createTestRuntime(
     initialConnector,
     new Map([[initialOperation.id, async () => connectorSuccess("initial")]]),
   );
@@ -335,11 +339,12 @@ test("allows explicit handler setup for connectors registered after engine const
   const laterConnector = createConnector("later-connector", [laterOperation]);
   registry.registerConnector(laterConnector.connector);
   const laterHandlers = new Map([[laterOperation.id, async () => connectorSuccess("later")]]);
-  engine.registerHandlers(laterConnector.connector, laterHandlers);
+  assert.equal("registerHandlers" in runner, false);
+  registerHandlers(laterConnector.connector, laterHandlers);
   laterHandlers.clear();
   assert.throws(
     () =>
-      engine.registerHandlers(
+      registerHandlers(
         laterConnector.connector,
         new Map([[laterOperation.id, async () => connectorSuccess("duplicate")]]),
       ),
@@ -349,7 +354,7 @@ test("allows explicit handler setup for connectors registered after engine const
   );
 
   assert.deepEqual(
-    await engine.execute("later-connector", laterOperation.id, { value: "x" }, context()),
+    await runner.execute("later-connector", laterOperation.id, { value: "x" }, context()),
     { ok: true, value: "later" },
   );
 });
@@ -357,28 +362,28 @@ test("allows explicit handler setup for connectors registered after engine const
 test("rejects unknown connectors, unknown operations, and connectors that are not ready", async () => {
   const operation = createOperation();
   const connector = createConnector("test-connector", [operation], { state: "uninitialized" });
-  const { engine } = createEngine(
+  const { runner } = createTestRuntime(
     connector,
     new Map([[operation.id, async () => connectorSuccess("ok")]]),
   );
 
   assertErrorCode(
-    await engine.execute("missing", operation.id, { value: "x" }, context()),
+    await runner.execute("missing", operation.id, { value: "x" }, context()),
     "CONNECTOR_NOT_FOUND",
   );
   assertErrorCode(
-    await engine.execute("test-connector", "missing.operation", { value: "x" }, context()),
+    await runner.execute("test-connector", "missing.operation", { value: "x" }, context()),
     "CONNECTOR_UNAVAILABLE",
   );
 
   connector.setStatus({ state: "ready" });
   assertErrorCode(
-    await engine.execute("test-connector", "missing.operation", { value: "x" }, context()),
+    await runner.execute("test-connector", "missing.operation", { value: "x" }, context()),
     "OPERATION_NOT_FOUND",
   );
   connector.setStatus({ state: "unavailable" });
   assertErrorCode(
-    await engine.execute("test-connector", operation.id, { value: "x" }, context()),
+    await runner.execute("test-connector", operation.id, { value: "x" }, context()),
     "CONNECTOR_UNAVAILABLE",
   );
 });
@@ -410,10 +415,10 @@ test("rechecks connector readiness after input validation", async () => {
       return result;
     }
   })();
-  const engine = new ConnectorExecutionEngine(registry, handlers, validator);
+  const { runner } = createInternalExecutionRuntime(registry, handlers, validator);
 
   assertErrorCode(
-    await engine.execute("test-connector", operation.id, { value: "x" }, context()),
+    await runner.execute("test-connector", operation.id, { value: "x" }, context()),
     "CONNECTOR_UNAVAILABLE",
   );
   assert.equal(invocationCount, 0);
@@ -423,7 +428,7 @@ test("rejects invalid input before invocation and never includes rejected values
   const operation = createOperation();
   const connector = createConnector("test-connector", [operation]);
   let invocationCount = 0;
-  const { engine } = createEngine(
+  const { runner } = createTestRuntime(
     connector,
     new Map([
       [
@@ -436,7 +441,7 @@ test("rejects invalid input before invocation and never includes rejected values
     ]),
   );
 
-  const result = await engine.execute(
+  const result = await runner.execute(
     "test-connector",
     operation.id,
     { value: "secret-input", extra: true },
@@ -469,7 +474,7 @@ test("keeps the registered input schema after the source descriptor is changed",
     }),
   });
   let invocationCount = 0;
-  const engine = new ConnectorExecutionEngine(
+  const { runner } = createInternalExecutionRuntime(
     registry,
     new Map([
       [
@@ -488,7 +493,7 @@ test("keeps the registered input schema after the source descriptor is changed",
   );
 
   assertErrorCode(
-    await engine.execute("test-connector", operation.id, { value: 42 }, context()),
+    await runner.execute("test-connector", operation.id, { value: 42 }, context()),
     "INPUT_VALIDATION_FAILED",
   );
   assert.equal(invocationCount, 0);
@@ -510,7 +515,7 @@ test("keeps the registered output schema after the source descriptor is changed"
       },
     }),
   });
-  const engine = new ConnectorExecutionEngine(
+  const { runner } = createInternalExecutionRuntime(
     registry,
     new Map([
       [
@@ -521,7 +526,7 @@ test("keeps the registered output schema after the source descriptor is changed"
   );
 
   assert.deepEqual(
-    await engine.execute("test-connector", operation.id, { value: "x" }, context()),
+    await runner.execute("test-connector", operation.id, { value: "x" }, context()),
     { ok: true, value: "original schema" },
   );
 });
@@ -530,7 +535,7 @@ test("does not return success when handler output fails schema validation", asyn
   const operation = createOperation();
   const connector = createConnector("test-connector", [operation]);
   let invocationCount = 0;
-  const { engine } = createEngine(
+  const { runner } = createTestRuntime(
     connector,
     new Map([
       [
@@ -543,7 +548,7 @@ test("does not return success when handler output fails schema validation", asyn
     ]),
   );
 
-  const result = await engine.execute(
+  const result = await runner.execute(
     "test-connector",
     operation.id,
     { value: "valid" },
@@ -563,13 +568,13 @@ test("reports input validator cache exhaustion as an execution failure", async (
     validator.validate(createOperation("prime.cache").inputSchema, { value: "x" }).ok,
     true,
   );
-  const engine = new ConnectorExecutionEngine(
+  const { runner } = createInternalExecutionRuntime(
     registry,
     new Map([[connector.connector, new Map([[operation.id, async () => connectorSuccess("ok")]])]]),
     validator,
   );
 
-  const result = await engine.execute(
+  const result = await runner.execute(
     "test-connector",
     operation.id,
     { value: "valid input" },
@@ -587,13 +592,13 @@ test("reports output validator cache exhaustion as an execution failure", async 
   const registry = new ConnectorRegistry();
   registry.registerConnector(connector.connector);
   const validator = new JsonSchemaValidationAdapter(undefined, { maxCompiledSchemas: 1 });
-  const engine = new ConnectorExecutionEngine(
+  const { runner } = createInternalExecutionRuntime(
     registry,
     new Map([[connector.connector, new Map([[operation.id, async () => connectorSuccess("ok")]])]]),
     validator,
   );
 
-  const result = await engine.execute(
+  const result = await runner.execute(
     "test-connector",
     operation.id,
     { value: "valid input" },
@@ -653,15 +658,15 @@ test("sanitizes thrown, returned, and malformed handler failures", async () => {
   ]);
   const operations = ["throws", "returns-error", "malformed"].map((id) => createOperation(id));
   const testConnector = createConnector("test-connector", operations);
-  const { engine } = createEngine(testConnector, handlers);
+  const { runner } = createTestRuntime(testConnector, handlers);
 
-  const thrown = await engine.execute("test-connector", "throws", { value: "x" }, context());
+  const thrown = await runner.execute("test-connector", "throws", { value: "x" }, context());
   assertErrorCode(thrown, "EXECUTION_FAILED");
   if (!thrown.ok) {
     assert.doesNotMatch(JSON.stringify(thrown.error), /sensitive stack trace|credential/);
   }
 
-  const returned = await engine.execute(
+  const returned = await runner.execute(
     "test-connector",
     "returns-error",
     { value: "x" },
@@ -672,7 +677,7 @@ test("sanitizes thrown, returned, and malformed handler failures", async () => {
     assert.doesNotMatch(JSON.stringify(returned.error), /Sensitive endpoint|credential/);
   }
 
-  const malformed = await engine.execute("test-connector", "malformed", { value: "x" }, context());
+  const malformed = await runner.execute("test-connector", "malformed", { value: "x" }, context());
   assertErrorCode(malformed, "EXECUTION_FAILED");
   assert.equal(thrownCalls, 1);
 });
@@ -688,9 +693,9 @@ test("times out without claiming termination and keeps disposal behind active wo
     handlerSignal = executionContext.signal;
     return pending.promise;
   };
-  const { engine, registry } = createEngine(connector, new Map([[operation.id, handler]]));
+  const { runner, registry } = createTestRuntime(connector, new Map([[operation.id, handler]]));
 
-  const result = await engine.execute("test-connector", operation.id, { value: "x" }, context());
+  const result = await runner.execute("test-connector", operation.id, { value: "x" }, context());
   assertErrorCode(result, "EXECUTION_TIMEOUT");
   if (!result.ok && result.error.kind === "execution_timeout") {
     assert.equal(result.error.termination, "unconfirmed");
@@ -712,13 +717,13 @@ test("a never-settling handler keeps disposal pending until test cleanup", async
   const operation = createOperation("never.settles", { timeoutMs: 15 });
   const connector = createConnector("test-connector", [operation]);
   const pending = deferred<ConnectorResult<unknown>>();
-  const { engine, registry } = createEngine(
+  const { runner, registry } = createTestRuntime(
     connector,
     new Map([[operation.id, async () => pending.promise]]),
   );
 
   assertErrorCode(
-    await engine.execute("test-connector", operation.id, { value: "x" }, context()),
+    await runner.execute("test-connector", operation.id, { value: "x" }, context()),
     "EXECUTION_TIMEOUT",
   );
   const removal = registry.unregisterConnector("test-connector");
@@ -734,13 +739,13 @@ test("a handler rejection after timeout is handled without an unhandled rejectio
   const operation = createOperation("rejects.after.timeout", { timeoutMs: 15 });
   const connector = createConnector("test-connector", [operation]);
   const pending = deferred<ConnectorResult<unknown>>();
-  const { engine } = createEngine(
+  const { runner } = createTestRuntime(
     connector,
     new Map([[operation.id, async () => pending.promise]]),
   );
 
   assertErrorCode(
-    await engine.execute("test-connector", operation.id, { value: "x" }, context()),
+    await runner.execute("test-connector", operation.id, { value: "x" }, context()),
     "EXECUTION_TIMEOUT",
   );
   await assertNoUnhandledRejection(() => pending.reject(new Error("late internal failure")));
@@ -755,9 +760,9 @@ test("a handler rejection after caller cancellation is handled without an unhand
     started.resolve();
     return pending.promise;
   };
-  const { engine } = createEngine(connector, new Map([[operation.id, handler]]));
+  const { runner } = createTestRuntime(connector, new Map([[operation.id, handler]]));
   const controller = new AbortController();
-  const execution = engine.execute(
+  const execution = runner.execute(
     "test-connector",
     operation.id,
     { value: "x" },
@@ -773,13 +778,13 @@ test("caller cancellation wins when its timer is observed before the timeout tim
   const operation = createOperation("same.deadline", { timeoutMs: 20 });
   const connector = createConnector("test-connector", [operation]);
   const pending = deferred<ConnectorResult<unknown>>();
-  const { engine } = createEngine(
+  const { runner } = createTestRuntime(
     connector,
     new Map([[operation.id, async () => pending.promise]]),
   );
   const controller = new AbortController();
   const callerTimer = setTimeout(() => controller.abort(), 20);
-  const execution = engine.execute(
+  const execution = runner.execute(
     "test-connector",
     operation.id,
     { value: "x" },
@@ -810,16 +815,16 @@ test("caller cancellation is best-effort and isolated between concurrent executi
       completions.set(executionContext.requestId, resolve);
     });
   };
-  const { engine } = createEngine(connector, new Map([[operation.id, handler]]));
+  const { runner } = createTestRuntime(connector, new Map([[operation.id, handler]]));
   const firstController = new AbortController();
   const secondController = new AbortController();
-  const first = engine.execute(
+  const first = runner.execute(
     "test-connector",
     operation.id,
     { value: "first" },
     context("first-request", { signal: firstController.signal }),
   );
-  const second = engine.execute(
+  const second = runner.execute(
     "test-connector",
     operation.id,
     { value: "second" },
@@ -845,7 +850,7 @@ test("does not invoke handlers when cancellation or a deadline precedes executio
   const operation = createOperation("preflight.operation");
   const connector = createConnector("test-connector", [operation]);
   let invocationCount = 0;
-  const { engine } = createEngine(
+  const { runner } = createTestRuntime(
     connector,
     new Map([
       [
@@ -860,7 +865,7 @@ test("does not invoke handlers when cancellation or a deadline precedes executio
   const controller = new AbortController();
   controller.abort();
 
-  const cancelled = await engine.execute(
+  const cancelled = await runner.execute(
     "test-connector",
     operation.id,
     { value: "x" },
@@ -871,7 +876,7 @@ test("does not invoke handlers when cancellation or a deadline precedes executio
     assert.equal(cancelled.error.termination, "not_started");
   }
 
-  const expired = await engine.execute(
+  const expired = await runner.execute(
     "test-connector",
     operation.id,
     { value: "x" },
@@ -896,8 +901,8 @@ test("honors the caller deadline independently of operation timeout metadata", a
     started.resolve();
     return pending.promise;
   };
-  const { engine } = createEngine(connector, new Map([[operation.id, deadlineHandler]]));
-  const execution = engine.execute(
+  const { runner } = createTestRuntime(connector, new Map([[operation.id, deadlineHandler]]));
+  const execution = runner.execute(
     "test-connector",
     operation.id,
     { value: "x" },
@@ -948,16 +953,16 @@ test("allows independent work to overlap and isolates one handler failure", asyn
       },
     ],
   ]);
-  const { engine } = createEngine(connector, handlers);
+  const { runner } = createTestRuntime(connector, handlers);
 
-  const slowResult = engine.execute(
+  const slowResult = runner.execute(
     "test-connector",
     slowOperation.id,
     { value: "slow" },
     context("slow-request"),
   );
   await slowStarted.promise;
-  const failedResult = await engine.execute(
+  const failedResult = await runner.execute(
     "test-connector",
     failingOperation.id,
     { value: "fail" },
@@ -981,8 +986,8 @@ test("unregistration prevents new work and waits for in-flight execution before 
     started.resolve();
     return completion.promise;
   };
-  const { engine, registry } = createEngine(connector, new Map([[operation.id, handler]]));
-  const activeExecution = engine.execute(
+  const { runner, registry } = createTestRuntime(connector, new Map([[operation.id, handler]]));
+  const activeExecution = runner.execute(
     "test-connector",
     operation.id,
     { value: "running" },
@@ -994,7 +999,7 @@ test("unregistration prevents new work and waits for in-flight execution before 
   await nextTurn();
   assert.equal(connector.disposalCount(), 0);
   assertErrorCode(
-    await engine.execute("test-connector", operation.id, { value: "new" }, context()),
+    await runner.execute("test-connector", operation.id, { value: "new" }, context()),
     "CONNECTOR_UNAVAILABLE",
   );
   assert.equal(calls, 1);
@@ -1013,9 +1018,9 @@ test("unregistration racing with queued invocation prevents handler start", asyn
     invocationCount += 1;
     return connectorSuccess("must not run");
   };
-  const { engine, registry } = createEngine(connector, new Map([[operation.id, handler]]));
+  const { runner, registry } = createTestRuntime(connector, new Map([[operation.id, handler]]));
 
-  const execution = engine.execute("test-connector", operation.id, { value: "x" }, context());
+  const execution = runner.execute("test-connector", operation.id, { value: "x" }, context());
   const removal = registry.unregisterConnector("test-connector");
   assertErrorCode(await execution, "CONNECTOR_UNAVAILABLE");
   assert.equal(await removal, true);
@@ -1030,12 +1035,12 @@ test("does not reuse handlers bound to a previous connector instance with the sa
     invocationCount += 1;
     return connectorSuccess("stale handler");
   };
-  const { engine, registry } = createEngine(original, new Map([[operation.id, handler]]));
+  const { runner, registry } = createTestRuntime(original, new Map([[operation.id, handler]]));
   assert.equal(await registry.unregisterConnector("test-connector"), true);
 
   const replacement = createConnector("test-connector", [createOperation("reused.operation")]);
   registry.registerConnector(replacement.connector);
-  const result = await engine.execute("test-connector", operation.id, { value: "x" }, context());
+  const result = await runner.execute("test-connector", operation.id, { value: "x" }, context());
   assertErrorCode(result, "EXECUTION_FAILED");
   assert.equal(invocationCount, 0);
 });
@@ -1055,10 +1060,10 @@ test("does not accept client-supplied approval flags as execution context", asyn
     invocationCount += 1;
     return connectorSuccess("modified");
   };
-  const { engine } = createEngine(connector, new Map([[operation.id, handler]]));
+  const { runner } = createTestRuntime(connector, new Map([[operation.id, handler]]));
   const claimedApproval = Object.assign(context(), { approved: true });
 
-  const result = await engine.execute(
+  const result = await runner.execute(
     "test-connector",
     operation.id,
     { value: "change" },
@@ -1066,4 +1071,301 @@ test("does not accept client-supplied approval flags as execution context", asyn
   );
   assertErrorCode(result, "EXECUTION_FAILED");
   assert.equal(invocationCount, 0);
+});
+
+test("gates execution on exact single-use approval and durable audit start", async (t) => {
+  const sqlite = process.getBuiltinModule?.("node:sqlite") as
+    typeof import("node:sqlite") | undefined;
+  if (!sqlite) {
+    t.skip("This runtime does not provide the SQLite integration test driver.");
+    return;
+  }
+  const database = new sqlite.DatabaseSync(":memory:");
+  t.after(() => database.close());
+
+  let now = 1_000;
+  const store = new SqliteSecurityStore(database, () => now);
+  const approvals = new ApprovalService(store, 1_000);
+  const operation = createOperation("approved.run");
+  const connector = createConnector("approved-connector", [operation]);
+  let calls = 0;
+  const { registry, executeGoverned, registerHandlers } = createTestRuntime(
+    connector,
+    new Map([
+      [
+        operation.id,
+        async (input) => {
+          calls++;
+          assert.ok(Object.isFrozen(input));
+          return connectorSuccess("done");
+        },
+      ],
+    ]),
+  );
+  let allowed = false;
+  let principalId = "local-process";
+  let version = "1";
+  let target: string | undefined = "project-1";
+  let changeTargetBeforeDispatch = false;
+  let cancelDuringPolicy: AbortController | undefined;
+  const gateway = new ExecutionGateway({
+    registry,
+    executeGoverned,
+    principal: () => principalId,
+    resolveResources: () => {
+      const resolved = target;
+      if (changeTargetBeforeDispatch) {
+        changeTargetBeforeDispatch = false;
+        queueMicrotask(() => {
+          target = "project-2";
+        });
+      }
+      return resolved ? [resolved] : undefined;
+    },
+    authorize: ({ resourceIds }) =>
+      allowed && resourceIds.every((id) => id === "project-1" || id === "project-2"),
+    policy: () => {
+      cancelDuringPolicy?.abort();
+      return { version, approvalRequired: true };
+    },
+    store,
+    approvalTtlMs: 1_000,
+    key: createSecretKey(Buffer.alloc(32, 1)),
+    keyId: "test",
+    limits: { global: 1, principal: 1, connector: 1, operation: 1 },
+  });
+
+  const request = {
+    requestId: "request",
+    connectorId: connector.connector.identity.id,
+    operationId: operation.id,
+    input: { value: "approved input" },
+  };
+  const requestApproval = async () => {
+    const outcome = await gateway.execute(request);
+    assert.equal(outcome.kind, "not_executed");
+    if (outcome.kind !== "not_executed" || outcome.reason !== "approval_required") {
+      assert.fail("Expected an approval request.");
+    }
+    return outcome.approvalId;
+  };
+
+  assert.deepEqual(await gateway.execute(request), { kind: "not_executed", reason: "denied" });
+  allowed = true;
+  const preCancelled = new AbortController();
+  preCancelled.abort();
+  assert.deepEqual(await gateway.execute({ ...request, signal: preCancelled.signal }), {
+    kind: "not_executed",
+    reason: "cancelled",
+  });
+  assert.deepEqual(await gateway.execute({ ...request, deadline: Date.now() - 1 }), {
+    kind: "not_executed",
+    reason: "deadline_elapsed",
+  });
+  assert.deepEqual(await gateway.execute({ ...request, requestId: " " }), {
+    kind: "not_executed",
+    reason: "invalid_request",
+  });
+  cancelDuringPolicy = new AbortController();
+  assert.deepEqual(await gateway.execute({ ...request, signal: cancelDuringPolicy.signal }), {
+    kind: "not_executed",
+    reason: "cancelled",
+  });
+  cancelDuringPolicy = undefined;
+  assert.equal(database.prepare("SELECT count(*) AS count FROM approvals").get()?.count, 0);
+  assert.equal(database.prepare("SELECT count(*) AS count FROM audit_outbox").get()?.count, 0);
+  const rejectedId = await requestApproval();
+  assert.equal(approvals.decide(rejectedId, 0, "rejected"), true);
+  assert.equal(approvals.decide(rejectedId, 1, "approved"), false);
+  assert.equal(
+    (await gateway.execute({ ...request, approvalId: rejectedId })).kind,
+    "not_executed",
+  );
+  assert.equal(calls, 0);
+
+  const approvalId = await requestApproval();
+  const approvedRequest = { ...request, approvalId };
+  assert.equal((await gateway.execute(approvedRequest)).kind, "not_executed");
+  assert.equal(approvals.decide(approvalId, 1, "approved"), false);
+  assert.equal(approvals.decide(approvalId, 0, "approved"), true);
+  assert.equal(approvals.decide(approvalId, 1, "rejected"), false);
+  assert.equal(
+    (await gateway.execute({ ...approvedRequest, input: { value: "changed" } })).kind,
+    "not_executed",
+  );
+  principalId = "different-process";
+  assert.equal((await gateway.execute(approvedRequest)).kind, "not_executed");
+  principalId = "local-process";
+  const cancelled = new AbortController();
+  cancelled.abort();
+  assert.equal(
+    (await gateway.execute({ ...approvedRequest, signal: cancelled.signal })).kind,
+    "not_executed",
+  );
+  assert.equal(approvals.inspect(approvalId)?.state, "approved");
+  version = "2";
+  assert.equal((await gateway.execute(approvedRequest)).kind, "not_executed");
+  version = "1";
+
+  target = undefined;
+  assert.deepEqual(await gateway.execute(approvedRequest), {
+    kind: "not_executed",
+    reason: "denied",
+  });
+  target = "restricted-project";
+  assert.deepEqual(await gateway.execute(approvedRequest), {
+    kind: "not_executed",
+    reason: "denied",
+  });
+  target = "project-2";
+  assert.deepEqual(await gateway.execute(approvedRequest), {
+    kind: "not_executed",
+    reason: "denied",
+  });
+  target = "project-1";
+  changeTargetBeforeDispatch = true;
+  assert.deepEqual(await gateway.execute(approvedRequest), {
+    kind: "not_executed",
+    reason: "denied",
+  });
+  target = "project-1";
+  assert.equal(calls, 0);
+
+  database.exec(
+    "CREATE TRIGGER fail_start BEFORE INSERT ON audit_outbox WHEN NEW.event = 'execution_started' BEGIN SELECT RAISE(ABORT, 'test fault'); END;",
+  );
+  assert.equal((await gateway.execute(approvedRequest)).kind, "not_executed");
+  assert.equal(calls, 0);
+  database.exec("DROP TRIGGER fail_start");
+
+  const simultaneous = await Promise.all([
+    gateway.execute(approvedRequest),
+    gateway.execute(approvedRequest),
+  ]);
+  assert.deepEqual(simultaneous.map(({ kind }) => kind).sort(), ["completed", "not_executed"]);
+  assert.equal((await gateway.execute(approvedRequest)).kind, "not_executed");
+  assert.equal(calls, 1);
+
+  const expiredId = await requestApproval();
+  now += 1_000;
+  assert.equal(approvals.decide(expiredId, 0, "approved"), false);
+
+  const staleId = await requestApproval();
+  assert.equal(approvals.decide(staleId, 0, "approved"), true);
+  assert.equal(await registry.unregisterConnector(request.connectorId), true);
+  const replacement = createConnector(request.connectorId, [operation]);
+  registry.registerConnector(replacement.connector);
+  registerHandlers(
+    replacement.connector,
+    new Map([
+      [
+        operation.id,
+        async () => {
+          calls++;
+          return connectorSuccess("done");
+        },
+      ],
+    ]),
+  );
+  assert.equal((await gateway.execute({ ...request, approvalId: staleId })).kind, "not_executed");
+  assert.equal(approvals.inspect(staleId)?.state, "approved");
+  assert.equal(calls, 1);
+
+  const uncertainId = await requestApproval();
+  assert.equal(approvals.decide(uncertainId, 0, "approved"), true);
+  database.exec(
+    "CREATE TRIGGER fail_finish BEFORE INSERT ON audit_outbox WHEN NEW.event = 'execution_completed' BEGIN SELECT RAISE(ABORT, 'test fault'); END;",
+  );
+  const uncertain = await gateway.execute({ ...request, approvalId: uncertainId });
+  assert.equal(uncertain.kind, "unknown");
+  if (uncertain.kind !== "unknown") assert.fail("Expected an unknown execution outcome.");
+  assert.equal(calls, 2);
+
+  const pendingId = await requestApproval();
+  new SqliteSecurityStore(database, () => now);
+  assert.equal(
+    database.prepare("SELECT outcome FROM executions WHERE id = ?").get(uncertain.executionId)
+      ?.outcome,
+    "unknown",
+  );
+  assert.equal(
+    database.prepare("SELECT state FROM approvals WHERE id = ?").get(pendingId)?.state,
+    "cancelled",
+  );
+  assert.equal(
+    database.prepare("SELECT state FROM approvals WHERE id = ?").get(uncertainId)?.state,
+    "consumed",
+  );
+  assert.equal(calls, 2);
+});
+
+test("governed timeout holds quota until the connector settles", async (t) => {
+  const sqlite = process.getBuiltinModule?.("node:sqlite") as
+    typeof import("node:sqlite") | undefined;
+  if (!sqlite) {
+    t.skip("This runtime does not provide the SQLite integration test driver.");
+    return;
+  }
+  const database = new sqlite.DatabaseSync(":memory:");
+  t.after(() => database.close());
+  const store = new SqliteSecurityStore(database, () => 1_000);
+  const operation = createOperation("quota.run", { timeoutMs: 100 });
+  const connector = createConnector("quota-connector", [operation]);
+  const work = deferred<void>();
+  let calls = 0;
+  const { registry, executeGoverned } = createTestRuntime(
+    connector,
+    new Map([
+      [
+        operation.id,
+        async () => {
+          if (++calls === 1) await work.promise;
+          return connectorSuccess("done");
+        },
+      ],
+    ]),
+  );
+  const gateway = new ExecutionGateway({
+    registry,
+    executeGoverned,
+    principal: () => "local-process",
+    resolveResources: () => [],
+    authorize: () => true,
+    policy: () => ({ version: "1", approvalRequired: false }),
+    store,
+    approvalTtlMs: 1_000,
+    key: createSecretKey(Buffer.alloc(32, 1)),
+    keyId: "test",
+    limits: { global: 1, principal: 1, connector: 1, operation: 1 },
+  });
+  const request = {
+    requestId: "quota",
+    connectorId: connector.connector.identity.id,
+    operationId: operation.id,
+    input: { value: "work" },
+  };
+  try {
+    const timedOut = await gateway.execute(request);
+    assert.equal(timedOut.kind, "unknown");
+    assert.equal(calls, 1);
+    assert.equal((await gateway.execute(request)).kind, "not_executed");
+    assert.equal(calls, 1);
+    assert.equal(database.prepare("SELECT outcome FROM executions").get()?.outcome, "started");
+
+    let drained = false;
+    const closing = gateway.close().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    assert.equal(drained, false);
+    work.resolve(undefined);
+    await closing;
+    assert.equal(drained, true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(database.prepare("SELECT outcome FROM executions").get()?.outcome, "unknown");
+    assert.equal((await gateway.execute(request)).kind, "not_executed");
+    assert.equal(calls, 1);
+  } finally {
+    work.resolve(undefined);
+  }
 });

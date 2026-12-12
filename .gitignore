@@ -9,3 +9,23 @@ coverage/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local approval state and SQLite sidecars
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+# Private keys and local credentials
+*.pem
+*.key
+*.pfx
+*.p12
+# Engineering documents are operator data, not source fixtures
+*.sldprt
+*.sldasm
+*.slddrw
+*.SLDPRT
+*.SLDASM
+*.SLDDRW

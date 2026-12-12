@@ -264,7 +264,9 @@ function sanitizeHandlerError(value: unknown): ExecutionResult {
   }
 }
 
-function normalizeExecutionRequestContext(value: unknown): ExecutionRequestContext | undefined {
+export function normalizeExecutionRequestContext(
+  value: unknown,
+): ExecutionRequestContext | undefined {
   try {
     if (!isPlainRecord(value)) return undefined;
     if (
@@ -571,7 +573,15 @@ function isOperationHandlerBindingList(
   return Array.isArray(value);
 }
 
-export class ConnectorExecutionEngine {
+export interface GovernedInvocation {
+  readonly registrationId: string;
+  readonly input: JsonValue;
+  /** Called synchronously after the final readiness check, immediately before dispatch. */
+  start(): boolean;
+  settle(result: ExecutionResult): ExecutionResult;
+}
+
+class InternalExecutionRunner {
   private readonly handlers = new Map<ConnectorView, ReadonlyMap<string, OperationHandler>>();
 
   constructor(
@@ -643,6 +653,7 @@ export class ConnectorExecutionEngine {
     operationId: string,
     input: unknown,
     context: ExecutionRequestContext,
+    governed?: GovernedInvocation,
   ): Promise<ExecutionResult> {
     const requestContext = normalizeExecutionRequestContext(context);
     let lease: ConnectorExecutionLease | undefined;
@@ -654,7 +665,7 @@ export class ConnectorExecutionEngine {
       }
 
       try {
-        lease = this.registry.acquireExecutionLease(connectorId);
+        lease = this.registry.acquireExecutionLease(connectorId, governed?.registrationId);
       } catch (error) {
         if (error instanceof ConnectorRegistryError && error.code === "CONNECTOR_NOT_FOUND") {
           return failed(
@@ -711,7 +722,9 @@ export class ConnectorExecutionEngine {
 
       let inputValidation: SchemaValidationResult | undefined;
       try {
-        inputValidation = this.validator.validate(executableOperation.inputSchema, input);
+        inputValidation = governed
+          ? { ok: true, value: governed.input }
+          : this.validator.validate(executableOperation.inputSchema, input);
       } catch {
         return executionFailed();
       }
@@ -764,6 +777,23 @@ export class ConnectorExecutionEngine {
           } catch {
             return { kind: "executor_result", result: unavailable() };
           }
+          const beforeStart = governed ? control?.getInterruption() : undefined;
+          if (beforeStart) {
+            return {
+              kind: "executor_result",
+              result: withTermination(beforeStart, "not_started"),
+            };
+          }
+          if (governed && !governed.start()) {
+            return {
+              kind: "executor_result",
+              result: failed(
+                "permission_denied",
+                "PERMISSION_DENIED",
+                "Execution start was denied.",
+              ),
+            };
+          }
           handlerInvoked = true;
           try {
             const result = await handler(inputValidation.value, handlerContext);
@@ -789,6 +819,7 @@ export class ConnectorExecutionEngine {
               ),
         )
         .catch(() => executionFailed())
+        .then((result) => (governed && handlerInvoked ? governed.settle(result) : result))
         .finally(() => lease?.release());
       workOwnsLease = true;
       const result = await Promise.race([work, control.interruptPromise]);
@@ -800,4 +831,30 @@ export class ConnectorExecutionEngine {
       if (!workOwnsLease) lease?.release();
     }
   }
+}
+
+/** Composes the runner and retains handler registration as a separate setup capability. */
+export function createInternalExecutionRuntime(
+  registry: ConnectorRegistry,
+  registrations: OperationHandlerRegistry,
+  validator?: JsonSchemaValidationAdapter,
+) {
+  const implementation = new InternalExecutionRunner(registry, registrations, validator);
+  return {
+    runner: Object.freeze({
+      execute: (
+        connectorId: string,
+        operationId: string,
+        input: unknown,
+        context: ExecutionRequestContext,
+      ) => implementation.execute(connectorId, operationId, input, context),
+    }),
+    executeGoverned: (
+      connectorId: string,
+      operationId: string,
+      context: ExecutionRequestContext,
+      invocation: GovernedInvocation,
+    ) => implementation.execute(connectorId, operationId, undefined, context, invocation),
+    registerHandlers: implementation.registerHandlers.bind(implementation),
+  };
 }

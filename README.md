@@ -2,7 +2,7 @@
 
 **An open-source foundation for connecting engineering and scientific applications to AI assistants through the Model Context Protocol (MCP).**
 
-> **Project status:** early prototype (`0.1.0`). This repository is the beginning of the framework, not a finished platform. It contains a TypeScript MCP demonstration server with one tool, one resource, and one prompt. Its internal connector foundation includes an in-memory registry, portable JSON Schema Draft 2020-12 validation, and an in-process execution engine. The engine is not exposed through MCP and is not a security boundary. Authorization, human approval, Python support, workflow orchestration, hosted services, and engineering application integrations are not implemented.
+> **Project status.** Early local prototype at package version 0.1.0, not a production release. The default MCP server exposes static project information and a planning prompt. Opt-in examples add governed length conversion and three read-only SOLIDWORKS checks, with a separate local approval for each request. Approval persistence, execution recovery, and audit storage are implemented. See [limitations and local operations](docs/local-operations.md) before evaluation.
 
 ## Why this project exists
 
@@ -33,14 +33,14 @@ It uses the official MCP TypeScript SDK v2 and runs locally over stdio. The exac
 
 ## Requirements
 
-- Node.js 20 or newer (Node.js 22 is recommended)
+- Node.js 22 or 24; local verification used 22.24.0 and 24.24.0. Governed execution requires built-in SQLite; the historical package engine minimum alone does not establish compatibility.
 - npm 10 or newer
 - Git for version control
 
 ## Run locally
 
 ```bash
-npm install
+npm ci
 npm run typecheck
 npm test
 npm run dev
@@ -55,6 +55,53 @@ npx @modelcontextprotocol/inspector node --import tsx ./src/server.ts
 ```
 
 See [Getting Started](docs/getting-started.md) for a step-by-step local setup and MCP Inspector walkthrough.
+
+## Try the Windows approval demo
+
+Use a regular Windows PowerShell 7 session, a Node.js runtime with built-in
+SQLite, and a private local directory. Set OPEN_ENGINEERING_APPROVAL_DATA_DIR
+to that directory and OPEN_ENGINEERING_APPROVAL_PWSH to the absolute path of
+PowerShell 7. Run npm run demo:approval from the repository with an optional
+length in millimetres. The demo prints a pinned approval command. Run that
+command in a second terminal with the same PowerShell executable setting, then
+press Enter in the demo. The default input is 1,250 mm and the result is 1.25 m.
+
+To inspect an installed copy of SOLIDWORKS, run the command below.
+
+```powershell
+npm run demo:approval -- --solidworks
+```
+
+Use it
+with the same Windows setup. After local approval, the connector reads the
+product and file version from the executable in the standard install
+directory. The program does not open SOLIDWORKS or read CAD models.
+
+For active-document inspection, start SOLIDWORKS normally and open a part,
+assembly, or drawing you are comfortable inspecting. Use the same Windows
+account and elevation level for SOLIDWORKS and the demo. Run
+npm run inspect:solidworks using the same Windows approval
+setup. Approve the request with the command printed by the demo and keep the
+intended saved document active until the result appears. Approval is bound to
+the document path and the running SOLIDWORKS instance. Switching to a different
+document requires a fresh approval. The result contains the title and type.
+If SOLIDWORKS is unavailable to the current session or has no active document,
+the connector returns that status. It attaches to an existing COM session and
+reads metadata without opening, editing, saving, or closing CAD documents.
+
+With a part active, run npm run inspect:solidworks-part for the total
+configuration count and active configuration name. Approve it using the same
+two-terminal workflow. If an assembly or drawing is active, the command
+returns the status not_a_part.
+
+To expose all three SOLIDWORKS inspections to a trusted local MCP client, use
+npm run mcp:solidworks with the same Windows approval environment. For a
+direct check without configuring an MCP client, open a test part and run
+npm run verify:mcp:solidworks. The verifier launches the actual MCP server
+and prints a separate approval command for each check. Approve each in a
+second terminal before pressing Enter in the verifier.
+
+Read the [connector contract and Windows setup](docs/architecture/connector-contract.md).
 
 ## Repository layout
 
@@ -75,12 +122,16 @@ docs/         Architecture notes and decisions
 1. Establish the TypeScript MCP foundation and tests.
 2. Complete the connector contract foundation and build a small, documented TypeScript SDK around it.
 3. Add Python connector support without forcing Python into the core runtime.
-4. Add an authorization/approval gateway, policy enforcement, audit events, and provenance.
+4. Finish production configuration and verification for governed connector execution.
 5. Standardize engineering metadata and large-artifact references.
 6. Add cross-application workflow orchestration and optional compute backends.
 7. Build connector discovery and a developer studio only after the runtime contracts are stable.
 
-Roadmap items are proposals, not existing capabilities.
+Local governed conversion has been verified on Windows and Ubuntu under WSL 2. SOLIDWORKS inspection requires Windows and an installed, licensed SOLIDWORKS session. The security check
+uses Windows authorization to evaluate an unlisted identity and reads the
+kernel setting that rejects remote clients. Live tests from another account or
+machine remain open for release review, along with connector grants and audit
+retention and restore policies for the intended deployment.
 
 ## Contributing
 
@@ -93,3 +144,26 @@ Never commit passwords, access tokens, private keys, API keys, or personal data.
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+
+The opt-in SOLIDWORKS MCP server also offers solidworks_part_units. It returns
+the numeric length unit code and its name from the installed SOLIDWORKS API
+constants, such as swMM for millimetres. Run npm run inspect:solidworks-units
+for the standalone check, or npm run verify:mcp:solidworks to test all three
+MCP inspections with a separate Windows approval for each.
+
+## Local verification and first publication
+
+The last complete runtime checks passed 92 tests with zero failures on native
+Windows and on Ubuntu WSL with Node.js 22 and 24. Each run skipped three tests
+specific to the other platform. Hosted GitHub Actions results are not yet
+available. The live SOLIDWORKS document-switch test also passed: approval for
+one saved part did not authorize inspection of the other active part.
+
+The package remains private and is not published to npm. Public source hosting
+is a separate decision. See the [first GitHub upload checklist](docs/first-github-upload.md)
+for the files to review and the remaining release limitations.
+
+The audit archive defaults to a 64 MiB main-database limit. New governed work
+stops at the admission threshold or after archive delivery failure; existing
+history is retained. See [capacity and recovery](docs/local-operations.md#audit-archive-budget)
+for configuration, additional SQLite disk usage, and restart procedures.

@@ -359,3 +359,34 @@ test("portable object input schema is accepted by the pinned MCP SDK", async () 
     })),
   );
 });
+
+test("creates an immutable execution snapshot and rejects invalid Unicode", () => {
+  const validator = new JsonSchemaValidationAdapter();
+  const schema = createPortableSchema({
+    revision: "1.0.0",
+    direction: "input",
+    document: {
+      $schema: JSON_SCHEMA_DIALECT,
+      $id: "urn:open-engineering:test:execution-input",
+      type: "object",
+    },
+  });
+  const source = { projects: [{ id: "solver \u{1F680}" }] };
+  const result = validator.validateExecutionInput(schema, source);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  source.projects[0]!.id = "changed";
+  assert.deepEqual(result.value, { projects: [{ id: "solver \u{1F680}" }] });
+  const snapshot = result.value as typeof source;
+  assert.throws(() => {
+    snapshot.projects[0]!.id = "changed again";
+  }, TypeError);
+  assert.throws(() => snapshot.projects.pop(), TypeError);
+
+  for (const invalid of [{ id: "\uD800" }, { ["\uDC00"]: 1 }]) {
+    const failure = validator.validateExecutionInput(schema, invalid);
+    assert.equal(failure.ok, false);
+    if (!failure.ok) assert.equal(failure.error.code, "INVALID_JSON_VALUE");
+  }
+});

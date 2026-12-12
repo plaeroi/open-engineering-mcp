@@ -2,17 +2,20 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
-    branches: [main]
+    branches: [main, master]
 
 permissions:
   contents: read
 
 jobs:
   verify:
-    name: Typecheck, tests, and formatting
+    name: Linux typecheck and tests
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -20,10 +23,40 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Typecheck and test
         run: npm run check
+
+  windows-approval:
+    name: Windows native approval tests
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify Windows approval and recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:OPEN_ENGINEERING_TEST_PWSH = Join-Path $PSHOME 'pwsh.exe'
+          if (!(Test-Path -LiteralPath $env:OPEN_ENGINEERING_TEST_PWSH -PathType Leaf)) {
+            throw 'PowerShell 7 is required to run the native approval tests.'
+          }
+          & ./tests/windows-approval-pipe.ps1 -SecurityOnly
+          npm run check
