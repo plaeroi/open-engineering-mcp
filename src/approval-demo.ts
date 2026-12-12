@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
 import { startApprovalRuntime } from "./approval-runtime.js";
 import { createSolidWorksInspection } from "./connectors/solidworks-inspection.js";
 import { createEngineeringExample } from "./connectors/length-conversion-demo.js";
@@ -7,7 +8,7 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--help") {
     console.log(
-      "Usage: npm run demo:approval -- [millimetres|--solidworks|--solidworks-active|--solidworks-part]",
+      "Usage: npm run demo:approval -- [millimetres|--solidworks|--solidworks-active|--solidworks-part|--solidworks-units]",
     );
     return 0;
   }
@@ -67,14 +68,28 @@ async function main() {
     if (!summary) throw new Error("The demo approval is unavailable.");
 
     if (summary.review) console.log(summary.review);
-    console.log("In a second terminal configured with OPEN_ENGINEERING_APPROVAL_PWSH, run:");
-    console.log(
-      "npm run approvals -- %s %s approve %s %s",
-      runtime.name,
-      runtime.pin,
-      summary.id,
-      String(summary.revision),
-    );
+    console.log("Paste this whole line once into a second terminal. Keep this demo waiting:");
+    if (process.platform === "win32") {
+      const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+      const launcher = fileURLToPath(new URL("../scripts/start-local.ps1", import.meta.url));
+      console.log(
+        "& %s -NoProfile -File %s -Mode approvals -ListenerName %s -ListenerPin %s -ApprovalId %s -Revision %s -Decision approve",
+        quote(process.env.OPEN_ENGINEERING_APPROVAL_PWSH!),
+        quote(launcher),
+        quote(runtime.name),
+        quote(runtime.pin),
+        quote(summary.id),
+        String(summary.revision),
+      );
+    } else {
+      console.log(
+        "npm run approvals -- %s %s approve %s %s",
+        runtime.name,
+        runtime.pin,
+        summary.id,
+        String(summary.revision),
+      );
+    }
     for (;;) {
       try {
         await terminal.question("Press Enter here after approving, or Ctrl+C to exit. ", {

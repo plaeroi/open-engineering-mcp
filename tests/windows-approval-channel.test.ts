@@ -471,74 +471,111 @@ test("the approved engineering example converts only the authorized input", asyn
   );
 });
 
-test(
-  "interactive approval demo completes the conversion through the Windows CLI",
-  {
-    skip: powershell
-      ? false
-      : "Set OPEN_ENGINEERING_TEST_PWSH to a trusted PowerShell 7 path on Windows.",
-    timeout: 20_000,
-  },
-  async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "engineering-mcp-demo-"));
-    const env = {
-      ...process.env,
-      OPEN_ENGINEERING_APPROVAL_DATA_DIR: directory,
-      OPEN_ENGINEERING_APPROVAL_PWSH: powershell,
-    };
-    const demo = spawn(process.execPath, ["--import", "tsx", "src/approval-demo.ts", "2500"], {
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const closed = once(demo, "close");
-    const reader = createInterface({ input: demo.stdout });
-    let stdout = "";
-    let stderr = "";
-    demo.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    demo.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      stderr += chunk;
-    });
-    t.after(async () => {
-      reader.close();
-      if (demo.exitCode === null && demo.signalCode === null) demo.kill();
-      await closed;
-      for (const name of ["ownership.sqlite", "security.sqlite", "audit.sqlite"]) {
-        for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-          await rm(join(directory, name + suffix), { force: true });
+for (const launcherMode of [false, true]) {
+  test(
+    launcherMode
+      ? "Windows launcher works from another directory and preserves separate approval"
+      : "interactive approval demo completes the conversion through the Windows CLI",
+    {
+      skip: powershell
+        ? false
+        : "Set OPEN_ENGINEERING_TEST_PWSH to a trusted PowerShell 7 path on Windows.",
+      timeout: 20_000,
+    },
+    async (t) => {
+      const directory = await mkdtemp(join(tmpdir(), "engineering-mcp-demo-"));
+      const env = {
+        ...process.env,
+        OPEN_ENGINEERING_APPROVAL_DATA_DIR: directory,
+        OPEN_ENGINEERING_APPROVAL_PWSH: powershell,
+      };
+      const launcherPath = join(process.cwd(), "scripts", "start-local.ps1");
+      const launcherEnv: NodeJS.ProcessEnv = { ...env };
+      delete launcherEnv.OPEN_ENGINEERING_APPROVAL_DATA_DIR;
+      delete launcherEnv.OPEN_ENGINEERING_APPROVAL_PWSH;
+      const demo = launcherMode
+        ? spawn(
+            powershell!,
+            [
+              "-NoProfile",
+              "-File",
+              launcherPath,
+              "-Mode",
+              "conversion",
+              "-DataDirectory",
+              directory,
+            ],
+            {
+              env: launcherEnv,
+              cwd: tmpdir(),
+              stdio: ["pipe", "pipe", "pipe"],
+              windowsHide: true,
+            },
+          )
+        : spawn(process.execPath, ["--import", "tsx", "src/approval-demo.ts", "2500"], {
+            env,
+            stdio: ["pipe", "pipe", "pipe"],
+            windowsHide: true,
+          });
+      const closed = once(demo, "close");
+      const reader = createInterface({ input: demo.stdout });
+      let stdout = "";
+      let stderr = "";
+      demo.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      demo.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      t.after(async () => {
+        reader.close();
+        if (demo.exitCode === null && demo.signalCode === null) demo.kill();
+        await closed;
+        for (const name of ["ownership.sqlite", "security.sqlite", "audit.sqlite"]) {
+          for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+            await rm(join(directory, name + suffix), { force: true });
+          }
         }
-      }
-      await rmdir(directory);
-    });
+        await rmdir(directory);
+      });
 
-    let command: RegExpExecArray | null = null;
-    for await (const line of reader) {
-      command =
-        /^npm run approvals -- (open-engineering-mcp-[0-9a-f-]+) ([0-9]+:[0-9]+) approve ([0-9a-f-]+) ([0-9]+)$/.exec(
-          line,
-        );
-      if (command) break;
-    }
-    assert.ok(command, stderr);
-    const cli = await promisify(execFile)(
-      process.execPath,
-      [
-        "--import",
-        "tsx",
-        "src/approval-cli.ts",
-        command[1]!,
-        command[2]!,
-        "approve",
-        command[3]!,
-        command[4]!,
-      ],
-      { env, windowsHide: true, timeout: 8_000 },
-    );
-    assert.deepEqual(JSON.parse(cli.stdout), { ok: true, changed: true });
-    demo.stdin.write("\n");
-    assert.equal((await closed)[0], 0, stderr);
-    assert.match(stdout, /\{"metres":2\.5,"unit":"m"\}/);
-  },
-);
+      let command: RegExpExecArray | null = null;
+      for await (const line of reader) {
+        command =
+          /^& .+ -Mode approvals -ListenerName '(open-engineering-mcp-[0-9a-f-]+)' -ListenerPin '([0-9]+:[0-9]+)' -ApprovalId '([0-9a-f-]+)' -Revision ([0-9]+) -Decision approve$/.exec(
+            line,
+          );
+        if (command) break;
+      }
+      assert.ok(command, stderr);
+      const cli = await promisify(execFile)(
+        powershell!,
+        [
+          "-NoProfile",
+          "-File",
+          launcherPath,
+          "-Mode",
+          "approvals",
+          "-ListenerName",
+          command[1]!,
+          "-ListenerPin",
+          command[2]!,
+          "-ApprovalId",
+          command[3]!,
+          "-Revision",
+          command[4]!,
+          "-Decision",
+          "approve",
+        ],
+        { env: launcherEnv, cwd: tmpdir(), windowsHide: true, timeout: 8_000 },
+      );
+      assert.deepEqual(JSON.parse(cli.stdout), { ok: true, changed: true });
+      demo.stdin.write("\n");
+      assert.equal((await closed)[0], 0, stderr);
+      assert.match(
+        stdout,
+        launcherMode ? /\{"metres":1\.25,"unit":"m"\}/ : /\{"metres":2\.5,"unit":"m"\}/,
+      );
+    },
+  );
+}

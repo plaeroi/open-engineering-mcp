@@ -118,3 +118,13 @@ flow. A hosted Codespace itself is not created automatically by this repository.
 References: [GitHub's Node.js Codespaces setup](https://docs.github.com/en/codespaces/setting-up-your-project-for-codespaces/adding-a-dev-container-configuration/setting-up-your-nodejs-project-for-codespaces),
 [official Node development images](https://github.com/devcontainers/images/tree/main/src/javascript-node),
 and [Dev Containers CI](https://github.com/devcontainers/ci).
+
+### Live Codespace verification — 12 December 2026
+
+A Codespace was created from commit f88466f and opened in its browser editor.
+The configured dependency installation completed; Node.js reported 24.22.3.
+`npm run check` exited 0 with 92 passed, zero failed, and three Windows-only
+skips. `npm run format:check` passed. The source checkout remained clean and
+matched origin/master. The Codespace was stopped after testing and retained for
+reopening. No local SOLIDWORKS session, CAD models, or Windows approval data were
+connected to it. Account-specific usage limits still apply.

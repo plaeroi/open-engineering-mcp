@@ -63,6 +63,14 @@ Follow the [Codespaces walkthrough](docs/codespaces.md) to create an environment
 run checks, and try Linux approvals. SOLIDWORKS and its Windows approval service
 stay on your local PC; no cloud-to-PC bridge is configured.
 
+## Windows launcher
+
+From PowerShell, start the local menu with `pwsh -NoProfile -File ./scripts/start-local.ps1`.
+Choose conversion or a read-only SOLIDWORKS check. The launcher resolves the repository,
+PowerShell 7, and local approval storage. It prints a complete second-terminal command;
+no approval is automatic. See [Windows launcher instructions](docs/windows-launcher.md)
+for a command that works from any folder, prerequisite checks, and recovery guidance.
+
 ## Try the Windows approval demo
 
 Use a regular Windows PowerShell 7 session, a Node.js runtime with built-in
@@ -162,8 +170,7 @@ MCP inspections with a separate Windows approval for each.
 
 The last complete runtime checks passed 92 tests with zero failures on native
 Windows and on Ubuntu WSL with Node.js 22 and 24. Each run skipped three tests
-specific to the other platform. Hosted GitHub Actions results are not yet
-available. The live SOLIDWORKS document-switch test also passed: approval for
+specific to the other platform. The [hosted CI run](https://github.com/plaeroi/open-engineering-mcp/actions/runs/48999813068) passed the Windows/Linux Node.js 22/24 matrix and the actual dev-container smoke test. A live Codespace also passed typechecking, all 92 Linux-applicable tests, and formatting on Node.js 24.22.3; it was stopped after testing. The live SOLIDWORKS document-switch test also passed: approval for
 one saved part did not authorize inspection of the other active part.
 
 The package remains private and is not published to npm. Public source hosting

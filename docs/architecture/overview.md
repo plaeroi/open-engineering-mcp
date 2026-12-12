@@ -30,8 +30,8 @@ The longer-term design is modular:
 1. **Protocol adapters:** official MCP SDKs and supported transports.
 2. **Core contracts:** connector identity, lifecycle, portable JSON Schema, capability metadata, and common errors.
 3. **In-memory registry:** local registration with exclusive connector-instance ownership, immutable identity snapshots, stable-ID discovery, status reporting, safe unregistration, and execution leases.
-4. **Execution runtime:** in-process handlers with input/output validation, bounded cancellation, and standardized results (implemented; not exposed through MCP).
-5. **Policy and execution gateway:** allowlists, least privilege, quotas, human approval, and audit events (not implemented; required before untrusted callers can invoke the runtime).
+4. **Execution runtime:** internal in-process handlers with input/output validation, bounded cancellation, and standardized results. Opt-in MCP examples dispatch through the governed gateway.
+5. **Policy and execution gateway:** implemented server-owned grants, quotas, exact single-use approval binding, durable execution starts, recovery, and audit delivery. Windows uses a protected named pipe; Linux uses a private Unix socket. Connectors and same-account processes remain trusted.
 6. **Interoperability:** units, coordinate frames, timestamps, and artifact references.
 7. **Connectors:** packages that adapt existing engineering and scientific applications.
 8. **Optional developer tools:** CLI, validation harness, and visual studio.
@@ -43,7 +43,16 @@ The core runtime should not depend on HPM, CFD, CAD, or any other single integra
 - No remote hosted service.
 - No plugin marketplace or public registry.
 - No unrestricted shell execution.
-- No authorization or human approval gateway.
-- No built-in engineering application integrations.
+- Same-account approval is explicit confirmation, not independent human authentication. Untrusted connector isolation and remote identities are not implemented.
+- Read-only SOLIDWORKS inspection is an opt-in local Windows example, not a general-purpose CAD SDK. No CAD write operations are enabled.
 - No Python connector implementation.
 - No claim of scientific validation from an AI-generated explanation.
+
+## Verified development environments
+
+GitHub Actions has passed Windows and Linux checks on Node.js 22 and 24, plus a
+job that starts the checked-in dev container and runs the Linux checks inside it.
+The live Codespaces browser/editor setup was also exercised on Node.js 24.22.3:
+92 passed, zero failed, three Windows-only tests skipped, and formatting passed.
+SOLIDWORKS remained on the local Windows PC. See [verification status](../verification-status.md)
+for evidence links and remaining production acceptance work.

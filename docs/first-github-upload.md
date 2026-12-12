@@ -1,5 +1,7 @@
 # First GitHub upload checklist
 
+The first private upload is complete at [plaeroi/open-engineering-mcp](https://github.com/plaeroi/open-engineering-mcp). Hosted CI and live Codespaces verification have passed. The checklist below remains useful for future visibility or release reviews; see [verification status](verification-status.md) for current evidence.
+
 This is preparation for source hosting, not a production-release declaration.
 No repository, commit, remote, push, tag, or package publication is created by
 this document. The Apache-2.0 license and package version remain unchanged.
@@ -39,6 +41,6 @@ Local passing results are not hosted CI results. Keep the initial description
 explicitly at prototype status; no production release tag is prepared here.
 
 Remaining production acceptance includes live alternate-account and remote-host
-Windows validation, deployment-specific archive limits and maintenance policy,
+Windows validation, deployment-specific archive budget review and maintenance policy,
 and the documented same-path document-reopen identity limitation. The live
 nose-to-fuselage switch rejection is complete and does not require repeating.

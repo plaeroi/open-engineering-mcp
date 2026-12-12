@@ -1,5 +1,7 @@
 # Connector Contracts and Execution
 
+For the latest verified scope and remaining release gates, see [verification status](../verification-status.md). The dated checkpoints below preserve development history; earlier pending statements are superseded by later verified results.
+
 The connector foundation separates portable operation metadata, registry-owned
 connector lifecycle, handler implementations, and execution orchestration.
 Operation schemas use immutable JSON Schema Draft 2020-12 documents; the

@@ -1,0 +1,59 @@
+# Verification status
+
+This is a controlled, read-only local prototype at package version 0.1.0. It is
+hosted in a private repository. No production release tag or npm publication is
+claimed by these results.
+
+## Published verification checkpoints
+
+- [Hosted CI for f88466f](https://github.com/plaeroi/open-engineering-mcp/actions/runs/48999813068)
+  passed all five jobs: Node.js 22 and 24 on Windows and Linux, plus the actual
+  Codespaces dev-container smoke check. Each runtime run passed 92 tests with
+  zero failures and three cases skipped for the other platform.
+- A live Codespace at f88466f opened in the browser and passed the same Linux
+  checks on Node.js 24.22.3: 92 passed, zero failed, three Windows-only skips.
+  Formatting passed and the checkout stayed clean. The Codespace was stopped
+  after testing; SOLIDWORKS and Windows approval data stayed local.
+- User-run SOLIDWORKS MCP checks read a saved part's title/type, configuration
+  count/name, and length units. The live document-switch negative check passed:
+  an approved nose-part request did not authorize the active fuselage part.
+- Audit archive capacity regressions verified the main-database page limit,
+  preserved history, admission rejection, and non-destructive recovery with a
+  larger budget. See [operations and recovery](local-operations.md).
+
+A passing CI checkpoint applies to its tested commit, not automatically to later
+uncommitted work. New launcher verification is reported with the local change.
+The dated architecture notes are a history; older pending statements do not
+supersede the evidence here.
+
+## Remaining production acceptance
+
+- Live Windows access attempts from a different account and a remote host.
+  Native DACL/SID access checks and remote-rejection flags have passed, but are
+  not presented as substitutes for those live attempts.
+- Review the archive budget and backup/restore/maintenance procedure for the
+  intended deployment. The archive has a 64 MiB default main-database cap;
+  SQLite transient files and other databases use additional disk. Automatic
+  history deletion and archive rotation are intentionally absent.
+- Saved-path identity cannot distinguish closing and reopening the same path
+  in the same SOLIDWORKS process. Switching to a different saved path is tested.
+- Same-account approval and trusted in-process connectors do not isolate hostile
+  code. Remote service deployment, Python connectors, and a general CAD SDK
+  remain outside the verified implementation.
+
+Public source visibility is an owner decision separate from production readiness.
+
+## Local launcher verification — 12 December 2026
+
+The Windows launcher was exercised from outside the repository with inherited
+approval environment variables removed. The conversion waited for a separate
+CLI approval, then returned 1.25 m for 1250 mm. Its prerequisite-only check also
+passed from outside the repository without starting a runtime or creating state.
+The updated direct demo's printed approval command was tested through the same
+launcher approval mode.
+
+After these changes, the full local Windows suite passed 93 of 96 tests with
+zero failures and three Linux-only skips. Linux Node.js 22.24.0 and 24.24.0 each
+passed 92 of 96 tests with zero failures and four Windows-only skips. Formatting
+and diff checks passed. These local changes have not yet received a hosted CI
+run; the published checkpoint above remains f88466f.
