@@ -401,8 +401,7 @@ and length unit from an installed application.
 
 Document binding was added after those initial SOLIDWORKS reads. The subsequent
 user-run three-tool check succeeded for a saved part. The separate negative
-manual switch test remains deferred. Reading a target identity before approval
-uses only the path and process data needed for binding. The path is hashed and
+manual switch test remains deferred. Reading target metadata before approval uses the saved path and process data for document identity, plus the title for the bound review. The path is hashed and
 is excluded from ordinary approval summaries and audit events. Live data
 returned by SOLIDWORKS remains authoritative for the inspected metadata.
 
@@ -561,3 +560,28 @@ failures and three tests skipped for the other platform. New regressions cover
 hard page limits, history retention, delivery retry after a larger budget,
 deduplication/collision rejection, and admission denial without consuming an
 approval or blocking terminal execution evidence. Formatting and diff checks pass.
+
+### Document title and action in SOLIDWORKS approval reviews
+
+The target probe now captures GetTitle() with the existing document token before
+requesting approval. Each document operation uses input schema revision 2.0.0:
+both documentToken and documentTitle are required and included in the immutable
+HMAC-bound request. The public MCP tool arguments remain an optional approvalId;
+the application supplies target metadata. A title/token mismatch cannot consume
+an existing approval. A fresh request is required after the document or title
+changes. Restart old waiting demos after updating the source.
+
+Review text identifies a read-only title/type, configuration count/name, or
+length unit code/name action and quotes the title. It retains the existing
+200-character printable-ASCII storage constraint. Control characters, quotes,
+backslashes, and Unicode/bidi characters are escaped; long titles are marked
+with an ellipsis without splitting escapes. The title is retained in the local
+approval review and returned to the requester and approval CLI get response.
+Full document paths and tokens are not exposed in that review. Audit archive
+events continue to contain IDs/state transitions, not document titles.
+
+This is target identification before approval, not authorization to read other
+CAD metadata or modify the model. The existing helper token recheck, separate
+Windows approval channel, single-use consumption, and opt-in MCP boundary remain.
+The units operation's description and approval reason now correctly describe
+units rather than configurations.

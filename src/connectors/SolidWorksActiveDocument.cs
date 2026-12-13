@@ -74,7 +74,7 @@ namespace OpenEngineeringMcp
             if (String.IsNullOrEmpty(path)) return new { state = "unsaved_document" };
 
             var token = DocumentToken(expectedPid, processStarted, documentType, path);
-            if (expectedToken == null) return new { state = "ready", token = token };
+            if (expectedToken == null) return new { state = "ready", token = token, title = document.GetTitle() };
             if (!String.Equals(expectedToken, token, StringComparison.Ordinal))
                 return new { state = "document_changed" };
 

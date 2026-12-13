@@ -108,7 +108,7 @@ async function main() {
     const currentRequest = inspection ? await inspection.prepareRequest(wait.signal) : request;
     if (JSON.stringify(currentRequest.input) !== JSON.stringify(request.input)) {
       throw new Error(
-        "The active SOLIDWORKS document changed. Start a new request for that document.",
+        "The active SOLIDWORKS document or its title changed. Start a new request for that document.",
       );
     }
     const result = await gateway.execute({ ...currentRequest, approvalId: summary.id });

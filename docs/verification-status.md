@@ -55,5 +55,22 @@ launcher approval mode.
 After these changes, the full local Windows suite passed 93 of 96 tests with
 zero failures and three Linux-only skips. Linux Node.js 22.24.0 and 24.24.0 each
 passed 92 of 96 tests with zero failures and four Windows-only skips. Formatting
-and diff checks passed. These local changes have not yet received a hosted CI
-run; the published checkpoint above remains f88466f.
+and diff checks passed. The launcher was subsequently committed as 895017c; [hosted CI](https://github.com/plaeroi/open-engineering-mcp/actions/runs/49001770133) passed all five jobs, with 93 Windows passes and 92 Linux/container passes. The skips remained platform-specific.
+
+## Local title/action review verification — 12 December 2026
+
+The SOLIDWORKS approval review now names the document title and specific read-only
+action. Five new regressions verify all three action summaries through approval
+IPC, review isolation between requests, title/token mismatch denial without
+consumption, replay rejection, audit-title omission, and bounded safe rendering.
+The full local Windows suite passed 98 of 101 tests, with zero failures and three
+Linux-only skips. Linux Node.js 22.24.0 and 24.24.0 each passed 97 of 101 tests,
+with zero failures and four Windows-only skips. Typechecking, formatting, and
+diff checks passed.
+
+Live target probes and actual MCP tool requests against the open local fuselage
+part returned the title/action review for all three tools. Every request remained
+pending and required approval; no CAD operation was approved or document changed.
+These checks used only in-memory approval state. This review change is local,
+uncommitted, and has not received a hosted CI run. Prior hosted checkpoints are
+not presented as verification of this new change.

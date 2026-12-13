@@ -98,7 +98,7 @@ account and elevation level for SOLIDWORKS and the demo. Run
 npm run inspect:solidworks using the same Windows approval
 setup. Approve the request with the command printed by the demo and keep the
 intended saved document active until the result appears. Approval is bound to
-the document path and the running SOLIDWORKS instance. Switching to a different
+the document path, the running SOLIDWORKS instance, and the captured title. The approval review displays the read-only action and document title; control characters are escaped and long titles are visibly shortened. Switching to a different
 document requires a fresh approval. The result contains the title and type.
 If SOLIDWORKS is unavailable to the current session or has no active document,
 the connector returns that status. It attaches to an existing COM session and

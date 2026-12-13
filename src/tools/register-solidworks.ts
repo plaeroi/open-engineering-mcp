@@ -67,7 +67,15 @@ export function createSolidWorksToolRegistration(
             approvalId && result.kind === "not_executed"
               ? store.getApprovalSummary(approvalId)?.state
               : undefined;
-          const output = approvalState ? { ...result, approvalState } : result;
+          const review =
+            result.kind === "not_executed" && result.reason === "approval_required"
+              ? store.getApprovalSummary(result.approvalId)?.review
+              : undefined;
+          const output = {
+            ...result,
+            ...(approvalState ? { approvalState } : {}),
+            ...(review ? { review } : {}),
+          };
           return {
             content: [{ type: "text", text: JSON.stringify(output) }],
             structuredContent: output,

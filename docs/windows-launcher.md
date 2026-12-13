@@ -25,6 +25,18 @@ Choose the numbered mode. Conversion requires no engineering application. For
 SOLIDWORKS modes, first activate a saved model in one local SOLIDWORKS session
 under the same Windows account and elevation level.
 
+Before the command, the review names the saved document and the requested read-only action, for example:
+
+```text
+Read-only SOLIDWORKS: read title and type; document "fuselage.SLDPRT".
+```
+
+Configuration and units requests show their own read-only action. Unicode and
+terminal-control characters in titles are escaped; unusually long titles are
+visibly shortened to keep the existing 200-character review limit. A short title
+is display context, not a substitute for the document token. The exact title and
+token are bound into the request; a mismatch requires a fresh approval.
+
 Keep the first terminal open. Paste the entire fresh approval command printed
 by the demo once into a second PowerShell terminal. That command works from any
 folder and configures PowerShell automatically. Wait for `ok: true` and
@@ -58,7 +70,7 @@ otherwise an existing OPEN_ENGINEERING_APPROVAL_DATA_DIR setting is honored.
 The normal runtime checks directory privacy before enabling approvals. Existing
 permissions are not modified by the launcher. Data stays outside the source tree.
 
-The printed command invokes the `approvals` mode, which only talks to the live
+The review is also returned by the initial MCP request and by `-Decision get` in the approval CLI. The printed command invokes the `approvals` mode, which only talks to the live
 listener. It never writes the security database directly. To inspect or reject
 instead, change its final `-Decision approve` to `-Decision get` or
 `-Decision reject`. Approval remains tied to the request revision and pinned

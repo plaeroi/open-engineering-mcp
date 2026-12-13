@@ -74,6 +74,7 @@ async function verify() {
       if (pending?.reason !== "approval_required" || typeof pending.approvalId !== "string") {
         throw new Error("Expected a separate approval for " + tool);
       }
+      if (typeof pending.review === "string") console.log(pending.review);
       console.log("Approve %s from the second repository terminal:", tool);
       const repository = fileURLToPath(new URL("../", import.meta.url)).replaceAll("'", "''");
       console.log(

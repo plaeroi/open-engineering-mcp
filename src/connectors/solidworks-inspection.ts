@@ -1,3 +1,8 @@
+import {
+  createSolidWorksDocumentInputSchema,
+  formatSolidWorksApprovalReview,
+  solidWorksDocumentInput,
+} from "./solidworks-document-review.js";
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -24,7 +29,11 @@ const versionInfo = z.strictObject({
 });
 const documentToken = z.string().regex(/^[a-f0-9]{64}$/);
 const targetInfo = z.discriminatedUnion("state", [
-  z.strictObject({ state: z.literal("ready"), token: documentToken }),
+  z.strictObject({
+    state: z.literal("ready"),
+    token: documentToken,
+    title: solidWorksDocumentInput.shape.documentTitle,
+  }),
   z.strictObject({
     state: z.enum([
       "no_active_document",
@@ -133,36 +142,37 @@ export function createSolidWorksInspection(
         : activeDocument
           ? "Inspect active SOLIDWORKS document"
           : "Inspect SOLIDWORKS installation",
-    description: partConfigurations
-      ? "Read the configuration count and active configuration of the active part."
-      : activeDocument
-        ? "Read the title and type of the saved document bound to the approval."
-        : "Read installed executable version metadata.",
+    description: partUnits
+      ? "Read the length unit code and name of the saved part bound to the approval."
+      : partConfigurations
+        ? "Read the configuration count and active configuration of the active part."
+        : activeDocument
+          ? "Read the title and type of the saved document bound to the approval."
+          : "Read installed executable version metadata.",
     classification: { kind: "READ", stateMutation: "none" },
     approval: {
       required: true,
-      reason: partConfigurations
-        ? "Confirm read-only access to configuration metadata for the active part."
-        : activeDocument
-          ? "Confirm read-only access to the active document title and type."
-          : "Confirm read-only access to the installed executable metadata.",
+      reason: partUnits
+        ? "Confirm read-only access to the saved part length units."
+        : partConfigurations
+          ? "Confirm read-only access to configuration metadata for the active part."
+          : activeDocument
+            ? "Confirm read-only access to the active document title and type."
+            : "Confirm read-only access to the installed executable metadata.",
     },
-    inputSchema: createPortableSchema({
-      revision: "1.0.0",
-      direction: "input",
-      document: {
-        $schema: JSON_SCHEMA_DIALECT,
-        $id: "urn:open-engineering:solidworks:" + mode + ":input",
-        type: "object",
-        ...(activeDocument
-          ? {
-              properties: { documentToken: { type: "string", minLength: 64, maxLength: 64 } },
-              required: ["documentToken"],
-            }
-          : {}),
-        additionalProperties: false,
-      },
-    }),
+    inputSchema:
+      mode === "version"
+        ? createPortableSchema({
+            revision: "1.0.0",
+            direction: "input",
+            document: {
+              $schema: JSON_SCHEMA_DIALECT,
+              $id: "urn:open-engineering:solidworks:version:input",
+              type: "object",
+              additionalProperties: false,
+            },
+          })
+        : createSolidWorksDocumentInputSchema(mode),
     outputSchema: createPortableSchema({
       revision: "1.0.0",
       direction: "output",
@@ -277,7 +287,7 @@ export function createSolidWorksInspection(
   const inspect: OperationHandler = async (input, { signal }) => {
     try {
       if (activeDocument) {
-        const { documentToken: expectedToken } = z.strictObject({ documentToken }).parse(input);
+        const { documentToken: expectedToken } = solidWorksDocumentInput.parse(input);
         const result = await readDocument(signal, expectedToken);
         return connectorSuccess(
           (partUnits
@@ -350,14 +360,10 @@ export function createSolidWorksInspection(
     executeGoverned,
     principal: () => principalId,
     resolveResources: () => [resourceId],
-    describeApproval: () =>
-      partUnits
-        ? "Read the length unit code of the saved SOLIDWORKS part bound to this request."
-        : partConfigurations
-          ? "Read the configuration count and active configuration name of the saved SOLIDWORKS part active when the request is created."
-          : activeDocument
-            ? "Read the title and type of the saved SOLIDWORKS document active when the request is created."
-            : "Read the installed SOLIDWORKS product and file version.",
+    describeApproval: ({ input }) =>
+      mode === "version"
+        ? "Read-only SOLIDWORKS: read installed product and file version."
+        : formatSolidWorksApprovalReview(mode, solidWorksDocumentInput.parse(input).documentTitle),
     grants: [
       {
         principalId,
@@ -387,7 +393,7 @@ export function createSolidWorksInspection(
         throw new Error("Could not identify the active SOLIDWORKS document.");
       }
       if (target.state !== "ready") throw new Error(unavailableMessage[target.state]);
-      return { ...request, input: { documentToken: target.token } };
+      return { ...request, input: { documentToken: target.token, documentTitle: target.title } };
     },
   };
 }
