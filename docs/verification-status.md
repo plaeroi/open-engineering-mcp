@@ -1,7 +1,7 @@
 # Verification status
 
 This is a controlled, read-only local prototype at package version 0.1.0. It is
-hosted in a private repository. No production release tag or npm publication is
+hosted on GitHub. No production release tag or npm publication is
 claimed by these results.
 
 ## Published verification checkpoints
@@ -74,3 +74,11 @@ pending and required approval; no CAD operation was approved or document changed
 These checks used only in-memory approval state. This review change is local,
 uncommitted, and has not received a hosted CI run. Prior hosted checkpoints are
 not presented as verification of this new change.
+
+## Published approval-review checkpoint
+
+The title/action review was committed as 38da867. The
+[hosted run](https://github.com/plaeroi/open-engineering-mcp/actions/runs/49102059875)
+passed all five jobs: 98 Windows tests and 97 Linux/container tests, with zero
+failures and the remaining cases skipped for the other platform. This supersedes
+the earlier note that the change was uncommitted and lacked hosted CI.

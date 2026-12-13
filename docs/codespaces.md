@@ -9,7 +9,7 @@ is configured here.
 ## Create the environment
 
 1. Open the repository on GitHub while signed into an account with access. For
-   this private repository, use https://github.com/plaeroi/open-engineering-mcp.
+   this repository, use https://github.com/plaeroi/open-engineering-mcp.
 2. Select **Code → Codespaces → Create codespace on master**. If a different
    creation screen appears, select the master branch and the repository's
    dev-container configuration. Choose a small available machine for this prototype.

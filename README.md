@@ -10,6 +10,10 @@ Engineering and scientific applications often expose valuable capabilities throu
 
 The framework is intended to be application- and AI-provider-neutral. Initial examples may include aerospace, computational fluid dynamics (CFD), computer-aided design (CAD), electromagnetics, robotics, and scientific computing.
 
+## Workflow diagrams
+
+See the [execution workflow, development flow, and source tree](docs/workflows.md).
+
 ## Design principles
 
 - **Build on MCP:** use the official protocol and official SDKs; do not create a competing protocol.
@@ -168,10 +172,12 @@ MCP inspections with a separate Windows approval for each.
 
 ## Local verification and first publication
 
-The last complete runtime checks passed 92 tests with zero failures on native
-Windows and on Ubuntu WSL with Node.js 22 and 24. Each run skipped three tests
-specific to the other platform. The [hosted CI run](https://github.com/plaeroi/open-engineering-mcp/actions/runs/48999813068) passed the Windows/Linux Node.js 22/24 matrix and the actual dev-container smoke test. A live Codespace also passed typechecking, all 92 Linux-applicable tests, and formatting on Node.js 24.22.3; it was stopped after testing. The live SOLIDWORKS document-switch test also passed: approval for
-one saved part did not authorize inspection of the other active part.
+The [approval-review CI checkpoint](https://github.com/plaeroi/open-engineering-mcp/actions/runs/49102059875)
+passed all five jobs: Windows Node.js 22/24 (98 passed, three Linux-only skips),
+Linux Node.js 22/24 and the dev container (97 passed, four Windows-only skips).
+All had zero failures. A live Codespace was also verified at the earlier
+f88466f checkpoint and stopped afterward. Live SOLIDWORKS title/action previews
+and document-switch rejection were verified on the local Windows PC.
 
 The package remains private and is not published to npm. Public source hosting
 is a separate decision. See the [first GitHub upload checklist](docs/first-github-upload.md)
