@@ -13,7 +13,9 @@ jobs:
   verify:
     name: Linux typecheck and tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
         node: [22, 24]
     steps:
@@ -35,6 +37,7 @@ jobs:
     name: Windows native approval tests
     runs-on: windows-latest
     strategy:
+      fail-fast: false
       matrix:
         node: [22, 24]
     timeout-minutes: 10

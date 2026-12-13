@@ -10,6 +10,8 @@ Engineering and scientific applications often expose valuable capabilities throu
 
 The framework is intended to be application- and AI-provider-neutral. Initial examples may include aerospace, computational fluid dynamics (CFD), computer-aided design (CAD), electromagnetics, robotics, and scientific computing.
 
+See the [prototype handoff](docs/prototype-handoff.md) for setup, verified scope, and remaining production gates.
+
 ## Workflow diagrams
 
 See the [execution workflow, development flow, and source tree](docs/workflows.md).
@@ -37,7 +39,7 @@ It uses the official MCP TypeScript SDK v2 and runs locally over stdio. The exac
 
 ## Requirements
 
-- Node.js 22 or 24; local verification used 22.24.0 and 24.24.0. Governed execution requires built-in SQLite; the historical package engine minimum alone does not establish compatibility.
+- Node.js 22.14 or newer in the 22.x line, or Node.js 24.x, with built-in SQLite. Exact tested patches are recorded in the verification notes.
 - npm 10 or newer
 - Git for version control
 

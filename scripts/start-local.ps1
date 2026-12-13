@@ -26,7 +26,7 @@ if (!(Test-Path -LiteralPath (Join-Path $repository 'node_modules/tsx/package.js
 
 Push-Location -LiteralPath $repository
 try {
-    & $nodePath --input-type=module -e 'const major = Number(process.versions.node.split(".")[0]); if (![22, 24].includes(major) || !process.getBuiltinModule?.("node:sqlite")) { console.error("Use Node.js 22 or 24 with built-in SQLite."); process.exit(1); }'
+    & $nodePath --input-type=module -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (!((major === 22 && minor >= 14) || major === 24) || !process.getBuiltinModule?.("node:sqlite")) { console.error("Use Node.js 22.14+ or 24 with built-in SQLite."); process.exit(1); }'
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $env:OPEN_ENGINEERING_APPROVAL_PWSH = $powerShellPath
 

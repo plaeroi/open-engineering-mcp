@@ -8,7 +8,7 @@ During the prototype stage, security fixes are applied to the latest version on 
 
 Please do not report exploitable vulnerabilities in public issues.
 
-Use GitHub's **Report a vulnerability** feature in the repository's Security tab when it is available. If that feature is unavailable, contact the repository maintainers privately through a verified channel listed on the repository profile.
+Private vulnerability reporting is enabled for this repository. Use [Report a vulnerability](https://github.com/plaeroi/open-engineering-mcp/security/advisories/new) to submit a private report to the maintainers. Do not use public issues for exploitable vulnerabilities.
 
 Include the affected version or commit, impact, reproduction steps, and any suggested mitigation. Do not include real credentials or private user data in the report.
 
