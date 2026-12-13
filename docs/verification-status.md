@@ -82,3 +82,10 @@ The title/action review was committed as 38da867. The
 passed all five jobs: 98 Windows tests and 97 Linux/container tests, with zero
 failures and the remaining cases skipped for the other platform. This supersedes
 the earlier note that the change was uncommitted and lacked hosted CI.
+
+## Public source publication — 13 December 2026
+
+The owner authorized public visibility after the local and hosted prototype
+checks. The GitHub repository is public; the package remains private to prevent
+npm publication. No production release tag was created. The production acceptance
+items above still apply. Workflow diagrams are in [project workflows](workflows.md).

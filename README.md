@@ -179,8 +179,7 @@ All had zero failures. A live Codespace was also verified at the earlier
 f88466f checkpoint and stopped afterward. Live SOLIDWORKS title/action previews
 and document-switch rejection were verified on the local Windows PC.
 
-The package remains private and is not published to npm. Public source hosting
-is a separate decision. See the [first GitHub upload checklist](docs/first-github-upload.md)
+The repository is public as an early prototype. The npm package remains private and is not published to npm. Public source hosting does not imply production readiness. See the [first GitHub upload checklist](docs/first-github-upload.md)
 for the files to review and the remaining release limitations.
 
 The audit archive defaults to a 64 MiB main-database limit. New governed work
