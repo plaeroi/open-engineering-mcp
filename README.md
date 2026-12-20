@@ -1,5 +1,20 @@
 # Open Engineering MCP
 
+Developers integrating engineering tools can start with this **experimental preview**. Connect local engineering tools to MCP clients with explicit approval for supported operations.
+
+[Release notes](RELEASE_NOTES.md) · [Wider ecosystem and tested integrations](ECOSYSTEM.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE)
+
+## First run and checks
+
+From a clean checkout with Node.js 24 and npm, run the following commands. Use a fresh working directory for examples that write results.
+
+```shell
+npm ci
+npm run check
+```
+
+The default server exposes project information and planning. The conversion demo requires approval. SOLIDWORKS inspection is optional and read-only.
+
 **An open-source foundation for connecting engineering and scientific applications to AI assistants through the Model Context Protocol (MCP).**
 
 > **Project status.** Early local prototype at package version 0.1.0, not a production release. The default MCP server exposes static project information and a planning prompt. Opt-in examples add governed length conversion and three read-only SOLIDWORKS checks, with a separate local approval for each request. Approval persistence, execution recovery, and audit storage are implemented. See [limitations and local operations](docs/local-operations.md) before evaluation.
